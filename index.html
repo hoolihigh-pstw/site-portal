@@ -153,6 +153,7 @@ code{font-family:var(--mono);font-size:13px;background:var(--bg);padding:1px 5px
    帳號：每個據點一個帳號，管理者一個帳號（Firebase Authentication）。
    帳號名稱固定為「據點代碼小寫@authDomain」，例如 sc0@site-portal-8153a.firebaseapp.com，
    管理者為 admin@site-portal-8153a.firebaseapp.com。同仁登入時只要選據點、輸入密碼即可。
+   據點忘記密碼：管理者在「管理」頁按「重設為 1234」，該據點會換用「據點代碼.別名@authDomain」的新帳號（見 aliasOf 的說明）。
    權限由 Firestore 規則把關：據點只能新增／修改「自己站別」的回覆與附件，
    公告的新增、修改、刪除與所有刪除動作只有管理者可以做。
    ===================================================================== */
@@ -196,8 +197,16 @@ const SECTIONS = [
 ];
 const siteByCode = Object.fromEntries(SITES.map(s=>[s.code,s]));
 const showCode = s => s.group==="服務站";
-const emailOf = code => code.toLowerCase()+"@"+ACCOUNT_DOMAIN;
-const codeOf = email => { const m=String(email||"").toLowerCase().match(/^([a-z0-9]+)@(.+)$/); if(!m||m[2]!==ACCOUNT_DOMAIN.toLowerCase()) return null; const c=m[1].toUpperCase(); return (c===ADMIN_CODE||siteByCode[c])?c:null; };
+/* 帳號名稱：平常是「據點代碼@網域」。管理者替據點重設密碼後，該據點改用「據點代碼.別名@網域」這個新帳號（密碼 1234），
+   別名記在 Firestore 的 accounts/據點代碼（S.accounts 是目前讀到的內容）；Firestore 規則只認這個別名，舊帳號等於作廢。 */
+const aliasOf = code => String(S.accounts?.[code]?.alias||"");
+const emailOf = (code,alias=aliasOf(code)) => code.toLowerCase()+(alias?"."+alias:"")+"@"+ACCOUNT_DOMAIN;
+const parseEmail = email => {
+  const m=String(email||"").toLowerCase().match(/^([a-z0-9]+)(?:\.([a-z0-9]+))?@(.+)$/); if(!m||m[3]!==ACCOUNT_DOMAIN.toLowerCase()) return null;
+  const c=m[1].toUpperCase(), a=m[2]||"";
+  return (c===ADMIN_CODE ? !a : !!siteByCode[c]) ? {code:c,alias:a} : null;
+};
+const codeOf = email => parseEmail(email)?.code || null;
 const siteLabel = s => s ? (showCode(s)?`${s.code} ${s.name}`:s.name) : "";
 
 /* ---------- 專案對象（要哪些單位回覆） ----------
@@ -282,8 +291,10 @@ const S = {
   projects:[], replies:{}, loaded:false, loadErr:null,
   draft:{}, uploading:false, editingProject:null, acct:null,
   shareCfg:null, shareDraft:null, rm:null, arc:null, archiving:null, scan:null, autoScan:null, rootHandle:null,
-  store:null, clearing:null, orphanJob:null, orphConfirm:false, focusSite:null, editSite:null, zipping:null, filter:"all"
+  store:null, clearing:null, orphanJob:null, orphConfirm:false, focusSite:null, editSite:null, zipping:null, filter:"all",
+  accounts:null, alias:"", resetReqs:[], pwReset:null, acctErr:null, rsSite:"", loginView:null, forgotSite:""
 };
+const withTimeout = (p,ms) => Promise.race([p,new Promise((_,rej)=>setTimeout(()=>rej(Object.assign(new Error("timeout"),{code:"unavailable"})),ms))]);
 const LS = { get:k=>{try{return localStorage.getItem(k);}catch(e){return null;}}, set:(k,v)=>{try{localStorage.setItem(k,v);}catch(e){}}, del:k=>{try{localStorage.removeItem(k);}catch(e){}} };
 ["pass","admin"].forEach(k=>LS.del(k));   // 舊版通關密碼紀錄，已不使用
 try{ const v=location.hash.replace("#",""); if(["home","dash","admin"].includes(v)) S.view=v; }catch(e){}
@@ -322,8 +333,11 @@ window.addEventListener("hashchange",()=>{ const v=location.hash.replace("#","")
 document.getElementById("siteChip").addEventListener("click",()=>{ if(!S.user) return; S.view="account"; S.projectId=null; render(); });
 
 /* ---------- 渲染 ---------- */
+/* 「管理」分頁上的數字＝等待處理的忘記密碼申請 */
+function tabBadge(){ const t=document.querySelector('.tab[data-view="admin"]'); if(!t) return; const n=S.canEdit?(S.resetReqs||[]).length:0; t.textContent="管理"+(n?`（${n}）`:""); }
 function render(){
   const adminTab=document.querySelector('.tab[data-view="admin"]'); if(adminTab) adminTab.hidden=!S.canEdit;
+  tabBadge();
   if(S.view==="admin" && S.user && !S.canEdit) S.view="home";
   document.querySelectorAll(".tab").forEach(b=>b.setAttribute("aria-selected", String(b.dataset.view===S.view)));
   const chip=document.getElementById("siteChip");
@@ -353,27 +367,97 @@ function authMsg(e){
   if(/network/.test(c)) return "網路連線有問題，請檢查後再試";
   return "登入失敗（"+c+"）";
 }
+/* 讀某據點目前的帳號別名（accounts/據點代碼，未登入也能讀）。讀不到（Firestore 規則還是舊版、或沒有網路）就當成沒重設過。 */
+async function fetchAccount(code){
+  if(!siteByCode[code] || !S.db) return null;
+  try{ const d=await withTimeout(S.db.collection("accounts").doc(code).get(),6000); (S.accounts=S.accounts||{})[code]=d.exists?d.data():null; }catch(e){}
+  return S.accounts?.[code]||null;
+}
+/* 這台裝置送出過的「忘記密碼」申請：記下申請時間與當時的帳號別名；別名變了＝管理者已經重設 */
+const reqKey = code => "resetReq_"+code;
+function reqFlag(code){ try{ const v=JSON.parse(LS.get(reqKey(code))||"null"); return v&&v.at?v:null; }catch(e){ return null; } }
 function renderLogin(){
+  if(S.loginView==="forgot") return renderForgot();
   const last=LS.get("loginSite")||"";
   const opts = SECTIONS.map(sec=>`<optgroup label="${esc(sec.label)}">${sec.list.map(s=>`<option value="${s.code}" ${s.code===last?"selected":""}>${esc(siteLabel(s))}</option>`).join("")}</optgroup>`).join("")
     + `<optgroup label="其他"><option value="${ADMIN_CODE}" ${last===ADMIN_CODE?"selected":""}>管理者</option></optgroup>`;
   app.innerHTML=`<div class="card form"><div class="title">登入</div>
     <div class="meta">請選擇您的據點並輸入該據點的密碼。登入後只能回覆自己據點的資料；此裝置會保持登入，直到按「登出」。</div>
     <div class="field"><label for="loginSite">據點</label><select id="loginSite"><option value="" ${last?"":"selected"} disabled>請選擇據點</option>${opts}</select></div>
+    <div class="notice" id="loginNote" hidden></div>
     <div class="field"><label for="loginPass">密碼</label><input type="password" id="loginPass" placeholder="據點密碼" autocomplete="current-password"></div>
     <button type="button" class="btn primary" id="loginGo">登入</button>
-    <div class="meta">第一次登入請用管理者通知的初始密碼，登入後會請您改成自己的密碼。忘記密碼請洽管理者重新設定。</div></div>`;
-  const sel=document.getElementById("loginSite"), inp=document.getElementById("loginPass"), btn=document.getElementById("loginGo");
+    <button type="button" class="btn" id="loginForgot">忘記密碼</button>
+    <div class="meta">第一次登入請用管理者通知的初始密碼，登入後會請您改成自己的密碼。</div></div>`;
+  const sel=document.getElementById("loginSite"), inp=document.getElementById("loginPass"), btn=document.getElementById("loginGo"), noteEl=document.getElementById("loginNote");
+  /* 這台裝置替選到的據點送過忘記密碼申請：顯示處理狀況 */
+  const note=async()=>{
+    const code=sel.value, f=reqFlag(code);
+    if(!f || !siteByCode[code]){ noteEl.hidden=true; return; }
+    noteEl.hidden=false; noteEl.textContent=`已於 ${fmtDate(f.at)} 送出重設密碼申請，確認處理狀況中…`;
+    await fetchAccount(code);
+    if(sel.value!==code || !noteEl.isConnected) return;
+    if(aliasOf(code)!==String(f.alias||"")) noteEl.innerHTML=`管理者已重設 <b>${esc(siteByCode[code].name)}</b> 的密碼。請用初始密碼 <b>${esc(INIT_PW)}</b> 登入，登入後系統會請您設定新的密碼。`;
+    else { noteEl.innerHTML=`已於 ${fmtDate(f.at)} 送出重設密碼申請，等待管理者處理中。處理好後請用初始密碼 ${esc(INIT_PW)} 登入。<div class="row" style="margin-top:8px"><button type="button" class="btn sm" id="loginRecheck">重新檢查</button></div>`;
+      document.getElementById("loginRecheck").addEventListener("click",note); }
+  };
   const go=async()=>{
-    if(!sel.value){ toastEl("請先選擇據點"); return; }
-    if(!inp.value){ toastEl("請輸入密碼"); return; }
+    const code=sel.value, pw=inp.value;
+    if(!code){ toastEl("請先選擇據點"); return; }
+    if(!pw){ toastEl("請輸入密碼"); return; }
     btn.disabled=true; btn.textContent="登入中…";
-    try{ LS.set("loginSite",sel.value); S.lastPw=inp.value; await S.auth.signInWithEmailAndPassword(emailOf(sel.value), realPw(inp.value)); }
-    catch(e){ S.lastPw=null; toastEl(authMsg(e)); btn.disabled=false; btn.textContent="登入"; }
+    try{
+      LS.set("loginSite",code);
+      await fetchAccount(code);   // 管理者重設過密碼的據點，要用新的帳號別名登入
+      S.lastPw=pw; await S.auth.signInWithEmailAndPassword(emailOf(code), realPw(pw));
+      LS.del(reqKey(code));
+    }
+    catch(e){ S.lastPw=null; toastEl(authMsg(e)+(badPw(e)&&code!==ADMIN_CODE?"；忘記密碼請按下方的「忘記密碼」":"")); btn.disabled=false; btn.textContent="登入"; }
   };
   btn.addEventListener("click",go);
   inp.addEventListener("keydown",e=>{ if(e.key==="Enter") go(); });
+  sel.addEventListener("change",note); note();
+  document.getElementById("loginForgot").addEventListener("click",()=>{ S.loginView="forgot"; S.forgotSite=siteByCode[sel.value]?sel.value:""; render(); });
   (sel.value?inp:sel).focus();
+}
+/* ---------- 忘記密碼（據點端） ----------
+   據點在登入畫面送出申請 → 寫入 resetRequests/據點代碼（未登入也能寫，只有管理者能讀）→
+   管理者在「管理」頁確認身分後按「重設為 1234」→ 據點用 1234 登入，系統要求立刻設定新密碼。
+   帳號沒有綁電子郵件，沒辦法寄驗證信讓據點自己重設，所以由管理者確認申請人。 */
+function renderForgot(){
+  const pre=S.forgotSite||"";
+  const opts = SECTIONS.map(sec=>`<optgroup label="${esc(sec.label)}">${sec.list.map(s=>`<option value="${s.code}" ${s.code===pre?"selected":""}>${esc(siteLabel(s))}</option>`).join("")}</optgroup>`).join("");
+  app.innerHTML=`<div class="card form"><div class="title">忘記密碼</div>
+    <div class="meta">送出申請後，管理者確認是本據點同仁，就會把密碼重設為初始密碼 <b>${esc(INIT_PW)}</b>。之後用 ${esc(INIT_PW)} 登入，系統會請您設定新的密碼；本據點之前的回覆都會保留。</div>
+    <div class="field"><label for="fgSite">據點</label><select id="fgSite"><option value="" ${pre?"":"selected"} disabled>請選擇據點</option>${opts}</select></div>
+    <div class="field"><label for="fgName">申請人姓名</label><input type="text" id="fgName" maxlength="30" autocomplete="name"></div>
+    <div class="field"><label for="fgTel">聯絡電話或分機（管理者確認身分用）</label><input type="text" id="fgTel" maxlength="40" inputmode="tel" autocomplete="tel"></div>
+    <div class="row"><button type="button" class="btn primary grow" id="fgGo">送出申請</button><button type="button" class="btn" id="fgBack">返回登入</button></div>
+    <div class="meta">管理者登入系統後才會看到申請；急用時請直接聯絡管理者。</div></div>`;
+  const $=id=>document.getElementById(id), btn=$("fgGo");
+  const back=()=>{ S.loginView=null; render(); };
+  const go=async()=>{
+    const code=$("fgSite").value, name=$("fgName").value.trim(), contact=$("fgTel").value.trim();
+    if(!siteByCode[code]){ toastEl("請先選擇據點"); return; }
+    if(!name){ toastEl("請輸入申請人姓名"); return; }
+    if(!contact){ toastEl("請輸入聯絡電話或分機"); return; }
+    btn.disabled=true; btn.textContent="送出中…";
+    const at=new Date().toISOString();
+    try{
+      await fetchAccount(code);
+      await withTimeout(S.db.collection("resetRequests").doc(code).set({site:code,name,contact,at}),12000);
+      LS.set(reqKey(code),JSON.stringify({at,alias:aliasOf(code)})); LS.set("loginSite",code);
+      toastEl(`已送出申請。管理者重設後，請用初始密碼 ${INIT_PW} 登入`);
+      back();
+    }catch(e){
+      toastEl(e?.code==="permission-denied"?"系統尚未開放線上申請，請直接聯絡管理者重設密碼":"送出失敗，請檢查網路後再試一次");
+      btn.disabled=false; btn.textContent="送出申請";
+    }
+  };
+  btn.addEventListener("click",go);
+  $("fgTel").addEventListener("keydown",e=>{ if(e.key==="Enter") go(); });
+  $("fgBack").addEventListener("click",back);
+  (pre?$("fgName"):$("fgSite")).focus();
 }
 async function logout(){
   S.unsub.forEach(f=>{try{f();}catch(e){}}); S.unsub=[];
@@ -397,11 +481,11 @@ function renderAccount(){
 
 /* ---------- 修改密碼 ----------
    是否換過密碼記在 Firebase 帳號本身的 displayName（PW_MARK），不必動 Firestore 規則；
-   管理者刪除帳號重建、或用「把舊的隨機密碼改成 1234」重設後，標記會消失，該據點下次登入必須先改密碼。
+   管理者按「重設為 1234」（換成新帳號）、或用「把舊的隨機密碼改成 1234」重設後，標記會消失，該據點下次登入必須先改密碼。
    用初始密碼登入的據點一律必須先改密碼，改好之前不能使用其他功能（沒有「先沿用」的選項）。 */
 const PW_MARK="pw-set", PW_MIN=6;
 const pwChanged = () => !!S.user && S.user.displayName===PW_MARK;
-const pwDoneKey = () => "pwDone_"+(S.me||"");   // 只在「密碼已改好、但標記寫入失敗」時記在這台裝置，避免一直被要求改密碼
+const pwDoneKey = () => "pwDone_"+(S.me||"")+(S.alias?"."+S.alias:"");   // 只在「密碼已改好、但標記寫入失敗」時記在這台裝置，避免一直被要求改密碼
 function needFirstPw(){ return !!S.user && !S.canEdit && (S.lastPw===INIT_PW || (!pwChanged() && LS.get(pwDoneKey())!=="1")); }
 function pwMsg(e){
   const c=e?.code||"";
@@ -423,7 +507,7 @@ function renderPassword(first){
     <div class="field"><label for="pwNew">新密碼（至少 ${PW_MIN} 個字）</label><input type="password" id="pwNew" autocomplete="new-password"></div>
     <div class="field"><label for="pwNew2">再輸入一次新密碼</label><input type="password" id="pwNew2" autocomplete="new-password"></div>
     <div class="row"><button type="button" class="btn primary grow" id="pwSave">儲存新密碼</button><button type="button" class="btn" id="pwLater">${first?"登出":"取消"}</button></div>
-    <div class="meta">請記好新密碼並告知據點內需要登入的同仁；管理者查不到各據點自訂的密碼，忘記時只能請管理者重新設定。</div>
+    <div class="meta">請記好新密碼並告知據點內需要登入的同仁；管理者查不到各據點自訂的密碼；忘記時請在登入畫面按「忘記密碼」申請重設。</div>
   </div>`;
   const $=id=>document.getElementById(id), btn=$("pwSave");
   const leave=()=>{ if(S.view==="password") S.view="account"; render(); };
@@ -1155,8 +1239,9 @@ function renderAdmin(){
     ${canClear&&!busy?`<div id="clrc-${p.id}" hidden class="notice" style="margin-top:8px">將永久刪除此專案的 ${st.count} 個附件（${fmtSize(st.bytes)}），包含公告附件與各據點回覆的照片、PDF；文字回覆會保留。<span class="overdue">刪除後無法復原。</span><div class="row" style="margin-top:8px"><button type="button" class="btn sm danger" data-clear-yes="${p.id}">確定清除</button><button type="button" class="btn sm" data-clear-no="${p.id}">取消</button></div></div>`:""}
     <div id="confirm-${p.id}" hidden class="notice" style="margin-top:8px">確定要刪除此專案、所有回覆及附件？ <button type="button" class="btn sm danger" data-del-yes="${p.id}">確定刪除</button></div></div>`;
   }).join("");
-  app.innerHTML = form + `<div class="card" id="shareBox">${shareCfgInner()}</div>` + `<div class="card" id="rmBox">${rmInner()}</div>` + `<div class="card" id="acctBox">${acctInner()}</div>` + `<div class="card" id="storageBox">${storageInner()}</div>` + `<div class="section-h">所有專案</div>` + (list||`<div class="card empty">尚無專案</div>`);
-  bindStorage(); bindAcct(); bindShareCfg(); bindRm(); bindArc();
+  const reqHTML=reqInner();
+  app.innerHTML = `<div id="reqBox" ${reqHTML?"":"hidden"}>${reqHTML}</div>` + form + `<div class="card" id="shareBox">${shareCfgInner()}</div>` + `<div class="card" id="rmBox">${rmInner()}</div>` + `<div class="card" id="acctBox">${acctInner()}</div>` + `<div class="card" id="storageBox">${storageInner()}</div>` + `<div class="section-h">所有專案</div>` + (list||`<div class="card empty">尚無專案</div>`);
+  bindStorage(); bindAcct(); bindShareCfg(); bindRm(); bindArc(); bindReq();
   const d = S.editingProject || (S.editingProject={files:[]}); d.files=d.files||[]; d.groups=projGroups(d);
   const exEl=document.getElementById("pFolderEx"), fEl=document.getElementById("pFolder");
   const showEx=()=>{ if(!exEl) return; const ex=SITES.find(s=>inProj(d,s)&&shareRel(s.code))||siteByCode.SD0;
@@ -1612,6 +1697,7 @@ async function acctAuth(){
 }
 async function acctRun(mode,fn){
   if(S.acct?.running) return;
+  if(S.pwReset?.phase==="busy"){ toastEl("正在重設據點密碼，請等它完成後再按"); return; }
   S.acct={mode,running:true,done:0,list:[],err:null}; renderAcct();
   let a2;
   try{ a2=await acctAuth(); }catch(e){ S.acct={...S.acct,running:false,err:"無法連線到 Firebase，請重新整理後再試"}; renderAcct(); return; }
@@ -1687,7 +1773,7 @@ function acctInner(){
       <div class="row"><input type="file" id="acctFile" accept=".csv,.txt,text/csv,text/plain" hidden><button type="button" class="btn sm" id="acctReset">把舊的隨機密碼改成 ${esc(INIT_PW)}</button></div>
       <div class="meta" style="margin-top:6px">按下後請選 11/10 建立帳號時下載的「據點帳號密碼_….csv」。系統會把還在用當初隨機密碼的據點改成 ${esc(INIT_PW)}；已經自己改過密碼的據點不會變更。</div>
     </div>
-    <div class="meta" style="margin-top:10px">某據點忘記密碼：到 Firebase 主控台 → Authentication → 使用者，刪除該據點帳號，再按「建立尚未建立的據點帳號」，該據點的密碼就會回到 ${esc(INIT_PW)}（之前的回覆不會消失）。</div>`;
+    ${resetRowHTML()}`;
   const by=st=>A.list.filter(x=>x.st===st), nm=l=>l.map(x=>esc(x.s.name)).join("、");
   const line=(l,t)=>l.length?`<div style="margin-top:6px">${t} <b>${l.length}</b> 個：<span class="meta">${nm(l)}</span></div>`:"";
   const bad=by("fail");
@@ -1704,7 +1790,7 @@ function acctInner(){
     <div class="row" style="margin-top:10px"><button type="button" class="btn sm" id="acctDone">關閉</button></div>`;
 }
 window.addEventListener("beforeunload",e=>{ if(S.archiving){ e.preventDefault(); e.returnValue=""; } });
-window.addEventListener("beforeunload",e=>{ if(S.acct?.running){ e.preventDefault(); e.returnValue=""; } });
+window.addEventListener("beforeunload",e=>{ if(S.acct?.running || S.pwReset?.phase==="busy"){ e.preventDefault(); e.returnValue=""; } });
 function renderAcct(){ const box=document.getElementById("acctBox"); if(box){ box.innerHTML=acctInner(); bindAcct(); } }
 function bindAcct(){
   document.getElementById("acctGo")?.addEventListener("click",createSiteAccounts);
@@ -1713,10 +1799,118 @@ function bindAcct(){
   document.getElementById("acctReset")?.addEventListener("click",()=>fi?.click());
   fi?.addEventListener("change",()=>{ const f=fi.files&&fi.files[0]; fi.value=""; if(f) resetToInit(f); });
   document.getElementById("acctDone")?.addEventListener("click",()=>{ S.acct=null; renderAcct(); });
+  const rs=document.getElementById("rsSite");
+  rs?.addEventListener("change",()=>{ S.rsSite=rs.value; });
+  document.getElementById("rsGo")?.addEventListener("click",()=>{ if(!rs.value){ toastEl("請先選擇要重設的據點"); return; } resetAsk(rs.value,"acct"); });
+  bindResetPanel(document.getElementById("acctBox"));
   document.getElementById("acctCopy")?.addEventListener("click",async()=>{
     const txt=SECTIONS.map(sec=>{ const l=sec.list.filter(s=>S.acct.list.some(x=>x.s===s&&x.st==="init")); return l.length?`【${sec.label}】${l.map(s=>s.name).join("、")}`:""; }).filter(Boolean).join("\n");
     try{ await navigator.clipboard.writeText(txt); toastEl("已複製名單"); }catch(e){ toastEl("無法複製，請手動選取"); }
   });
+}
+
+/* ---------- 重設據點密碼（忘記密碼，管理者端） ----------
+   Firebase 免費方案沒有後台程式，網頁沒辦法直接改別人的密碼，所以「重設」的作法是替該據點換一個新帳號：
+   1. 用第二個 Firebase 連線建立「據點代碼.隨機別名@網域」的新帳號，密碼是初始密碼 1234
+   2. 把別名寫到 accounts/據點代碼（只有管理者能寫）
+   之後登入畫面會改用新帳號登入；Firestore 規則只認 accounts 裡記的別名，所以舊帳號（忘記的那組密碼）立刻失效，
+   還登入著舊帳號的裝置也會被登出。回覆資料是跟著據點代碼，不受影響。新帳號沒有「已改過密碼」標記，登入後必須先改密碼。
+   ★ accounts 裡的資料請勿手動刪除：刪掉後，該據點最早的舊帳號（舊密碼）會重新生效。 */
+const randAlias = () => { const cs="abcdefghijkmnpqrstuvwxyz23456789", a=new Uint32Array(8); crypto.getRandomValues(a); return [...a].map(n=>cs[n%cs.length]).join(""); };
+const RULES_OLD_MSG = "Firestore 規則還是舊版，重設密碼功能還不能用。請到 Firebase → Firestore Database →「規則」貼上新的 firestore.rules 並發布。";
+function resetErrMsg(e){
+  const c=e?.code||"";
+  if(/operation-not-allowed|admin-restricted/.test(c)) return "Firebase 目前不允許建立帳號。請到 Authentication →「設定」→「使用者動作」暫時勾選「啟用建立（註冊）」後再按一次，做完可以再關掉。";
+  if(/permission-denied/.test(c)) return RULES_OLD_MSG;
+  if(/too-many-requests/.test(c)) return "嘗試太頻繁，被 Firebase 暫時阻擋，請稍後再試。";
+  if(/network|unavailable/.test(c)) return "網路連線有問題，請確認後再試一次。";
+  return "重設失敗（"+(c||e?.message||"錯誤")+"）";
+}
+function resetAsk(code,from){
+  if(!S.canEdit || !siteByCode[code] || S.pwReset?.phase==="busy") return;
+  if(S.acct?.running){ toastEl("帳號作業進行中，請等它完成後再重設"); return; }
+  S.pwReset={code,from,phase:"confirm"}; renderResetUI();
+}
+async function resetSitePw(){
+  const R=S.pwReset; if(!S.canEdit || !R || R.phase!=="confirm") return;
+  const code=R.code;
+  if(S.acctErr){ Object.assign(R,{phase:"error",msg:RULES_OLD_MSG}); renderResetUI(); return; }
+  R.phase="busy"; renderResetUI();
+  try{
+    const alias=randAlias(), a2=await acctAuth();
+    await a2.createUserWithEmailAndPassword(emailOf(code,alias),realPw(INIT_PW));
+    try{ await a2.signOut(); }catch(e){}
+    const at=new Date().toISOString();
+    await withTimeout(S.db.collection("accounts").doc(code).set({alias,resetAt:at,count:(Number(S.accounts?.[code]?.count)||0)+1}),15000);
+    S.db.collection("resetRequests").doc(code).delete().catch(()=>{});   // 該據點的申請已處理
+    Object.assign(R,{phase:"done",at});
+  }catch(e){ Object.assign(R,{phase:"error",msg:resetErrMsg(e)}); }
+  if(S.pwReset===R) renderResetUI();
+}
+function resetPanelHTML(){
+  const R=S.pwReset; if(!R) return "";
+  const nm=`<b>${esc(siteLabel(siteByCode[R.code]))}</b>`;
+  if(R.phase==="confirm") return `<div class="notice" style="margin-top:10px">確定要把 ${nm} 的密碼重設為初始密碼 ${esc(INIT_PW)}？<span class="overdue">原本的密碼會立刻失效</span>，已登入該據點的裝置會被登出；該據點之前的回覆不受影響。
+    <div class="row" style="margin-top:8px"><button type="button" class="btn sm danger" data-rs="yes">確定重設</button><button type="button" class="btn sm" data-rs="no">取消</button></div></div>`;
+  if(R.phase==="busy") return `<div class="notice" style="margin-top:10px">正在重設 ${nm} 的密碼…請勿關閉此頁</div>`;
+  if(R.phase==="done") return `<div class="notice" style="margin-top:10px">已重設 ${nm} 的密碼（${fmtDate(R.at)}）。請通知該據點：用初始密碼 <b>${esc(INIT_PW)}</b> 登入，登入後系統會要求設定新的密碼。
+    <div class="row" style="margin-top:8px"><button type="button" class="btn sm" data-rs="copy">複製通知文字</button><button type="button" class="btn sm" data-rs="close">關閉</button></div></div>`;
+  return `<div class="notice" style="margin-top:10px"><span class="overdue">${esc(R.msg||"重設失敗")}</span><div class="row" style="margin-top:8px"><button type="button" class="btn sm" data-rs="close">關閉</button></div></div>`;
+}
+function bindResetPanel(root){
+  if(!root) return;
+  root.querySelectorAll("[data-rs]").forEach(b=>b.addEventListener("click",async()=>{
+    const k=b.dataset.rs, R=S.pwReset; if(!R) return;
+    if(k==="yes"){ b.disabled=true; resetSitePw(); }
+    else if(k==="copy"){
+      const s=siteByCode[R.code], txt=`【外據點聯絡系統】${s.name}${s.group==="服務站"?"站":""}的登入密碼已重設。請用初始密碼 ${INIT_PW} 登入，登入後請立即設定新的密碼。\n${location.origin+location.pathname}`;
+      try{ await navigator.clipboard.writeText(txt); toastEl("已複製通知文字"); }catch(e){ toastEl("無法複製，請手動通知該據點"); }
+    }
+    else { S.pwReset=null; renderResetUI(); }
+  }));
+}
+/* 「管理」頁最上方：據點送來的忘記密碼申請（沒有申請時不顯示） */
+function reqInner(){
+  const L=S.resetReqs||[], mine=S.pwReset&&S.pwReset.from==="req";
+  if(!L.length && !mine) return "";
+  return `<div class="card"><div class="section-h">忘記密碼申請（${L.length}）</div>
+    <div class="meta" style="margin-top:4px">據點在登入畫面按「忘記密碼」送出的申請。任何人都能送出申請，請先確認是該據點同仁本人（例如回撥電話），再按「重設為 ${esc(INIT_PW)}」。</div>
+    ${mine?resetPanelHTML():""}
+    ${L.length?`<div class="reply-list" style="margin-top:8px">${L.map(q=>`<div class="reply-item">
+      <div class="row"><b>${esc(siteLabel(siteByCode[q.code]))}</b><span class="meta grow">${esc(fmtDate(q.at))} 申請</span></div>
+      <div>申請人：${esc(q.name)}　聯絡：${esc(q.contact)||"<span class='meta'>未填</span>"}</div>
+      <div class="row" style="margin-top:8px"><button type="button" class="btn sm" data-req-reset="${esc(q.code)}">重設為 ${esc(INIT_PW)}</button><button type="button" class="btn sm" data-req-del="${esc(q.code)}">不處理，刪除申請</button></div></div>`).join("")}</div>`:""}
+  </div>`;
+}
+function bindReq(){
+  const box=document.getElementById("reqBox"); if(!box) return;
+  box.querySelectorAll("[data-req-reset]").forEach(b=>b.addEventListener("click",()=>resetAsk(b.dataset.reqReset,"req")));
+  box.querySelectorAll("[data-req-del]").forEach(b=>b.addEventListener("click",async()=>{
+    b.disabled=true;
+    try{ await withTimeout(S.db.collection("resetRequests").doc(b.dataset.reqDel).delete(),12000); toastEl("已刪除申請"); }
+    catch(e){ toastEl(e?.code==="permission-denied"?RULES_OLD_MSG:"刪除失敗，請再試一次"); b.disabled=false; }
+  }));
+  bindResetPanel(box);
+}
+/* 「據點帳號」卡片裡：直接選一個據點重設（據點打電話來說忘記密碼時用） */
+function resetRowHTML(){
+  const R=S.pwReset, order=Object.fromEntries(SITES.map((s,k)=>[s.code,k]));
+  const hist=Object.entries(S.accounts||{}).filter(([c,a])=>siteByCode[c]&&a&&a.resetAt).sort((a,b)=>order[a[0]]-order[b[0]]);
+  return `<div style="margin-top:12px;border-top:1px solid var(--line);padding-top:10px">
+      <div class="field"><label for="rsSite">據點忘記密碼時：重設該據點的密碼</label>
+        <div class="row"><select id="rsSite" class="grow"><option value="" disabled ${siteByCode[S.rsSite]?"":"selected"}>請選擇據點</option>${SECTIONS.map(sec=>`<optgroup label="${esc(sec.label)}">${sec.list.map(s=>`<option value="${s.code}" ${s.code===S.rsSite?"selected":""}>${esc(siteLabel(s))}</option>`).join("")}</optgroup>`).join("")}</select><button type="button" class="btn sm" id="rsGo">重設為 ${esc(INIT_PW)}</button></div></div>
+      <div class="meta" style="margin-top:6px">重設後該據點的密碼回到 ${esc(INIT_PW)}，原本的密碼立刻失效，之前的回覆不會消失；不必再到 Firebase 主控台刪除帳號。據點也可以在登入畫面按「忘記密碼」送出申請，申請會顯示在本頁最上方。</div>
+      ${S.acctErr?`<div class="overdue" style="margin-top:6px">${RULES_OLD_MSG}</div>`:""}
+      ${hist.length?`<div class="meta" style="margin-top:6px">重設過密碼的據點：${hist.map(([c,a])=>`${esc(siteByCode[c].name)}（${esc(fmtDate(a.resetAt))}）`).join("、")}</div>`:""}
+      ${R&&R.from==="acct"?resetPanelHTML():""}
+    </div>`;
+}
+/* 申請清單或帳號別名有變動時，只重畫這兩塊（不動正在編輯的公告表單） */
+function renderResetUI(){
+  tabBadge();
+  const box=document.getElementById("reqBox");
+  if(box){ const h=reqInner(); box.innerHTML=h; box.hidden=!h; bindReq(); }
+  if(!S.acct) renderAcct();
 }
 
 /* ---------- 儲存空間（Firestore 免費額度 1 GB） ---------- */
@@ -1802,10 +1996,11 @@ render();
   S.auth.onAuthStateChanged(user=>{
     S.unsub.forEach(f=>{try{f();}catch(e){}}); S.unsub=[];
     setAutoScan(null,false);
-    Object.assign(S,{shareCfg:null,shareDraft:null,rm:null,scan:null,projects:[],replies:{},loaded:false,loadErr:null,draft:{},editingProject:null,store:null,acct:null,projectId:null,focusSite:null,editSite:null,filter:"all"});
-    const code = user ? codeOf(user.email) : null;
+    Object.assign(S,{shareCfg:null,shareDraft:null,rm:null,scan:null,projects:[],replies:{},loaded:false,loadErr:null,draft:{},editingProject:null,store:null,acct:null,projectId:null,focusSite:null,editSite:null,filter:"all",accounts:null,resetReqs:[],pwReset:null,acctErr:null,rsSite:""});
+    const who = user ? parseEmail(user.email) : null, code = who ? who.code : null;
     if(user && !code){ toastEl("這個帳號不是據點帳號，已登出"); S.auth.signOut(); return; }
-    S.user=user||null; S.me=code; S.canEdit=(code===ADMIN_CODE);
+    S.user=user||null; S.me=code; S.alias=who?who.alias:""; S.canEdit=(code===ADMIN_CODE);
+    if(user) S.loginView=null;
     S.site = !code ? null : S.canEdit ? (LS.get("adminSite")||null) : code;
     if(S.view==="account"||S.view==="pick"||S.view==="password") S.view="home";
     if(!user) S.lastPw=null;
@@ -1822,6 +2017,21 @@ function subscribe(){
   S.unsub.push(S.db.collection("projects").onSnapshot(snap=>{ const docs=snap.docs.map(x=>({id:x.id,...x.data()})); S.shareCfg=docs.find(x=>x.id===SHARE_CFG_ID)||null; S.projects=docs.filter(x=>x.id!==SHARE_CFG_ID && x.kind!=="config"); gotP=true; done(); }, fail("專案資料")));
   S.unsub.push(S.db.collection("replies").onSnapshot(snap=>{ S.replies={}; snap.docs.forEach(x=>{S.replies[x.id]=x.data();}); gotR=true; done(); }, fail("回覆資料")));
   S.unsub.push(()=>clearTimeout(timer));
+  if(S.canEdit){
+    /* 管理者：各據點的帳號別名、等待處理的忘記密碼申請。讀不到＝Firestore 規則還沒更新 */
+    S.unsub.push(S.db.collection("accounts").onSnapshot(snap=>{ const m={}; snap.docs.forEach(x=>{m[x.id]=x.data();}); S.accounts=m; S.acctErr=null; renderResetUI(); }, e=>{ S.acctErr=e?.code||"error"; renderResetUI(); }));
+    S.unsub.push(S.db.collection("resetRequests").onSnapshot(snap=>{
+      S.resetReqs=snap.docs.map(x=>({...x.data(),code:x.id})).filter(q=>siteByCode[q.code]).sort((a,b)=>String(a.at||"").localeCompare(String(b.at||"")));
+      renderResetUI();
+    }, e=>{ S.resetReqs=[]; S.acctErr=S.acctErr||e?.code||"error"; renderResetUI(); }));
+  } else {
+    /* 據點：管理者重設密碼後，還登入著舊帳號的裝置自動登出（舊帳號已被 Firestore 規則擋下，留著也讀不到資料） */
+    const u=S.user, mine=S.alias;
+    S.unsub.push(S.db.collection("accounts").doc(S.me).onSnapshot(snap=>{
+      const now=snap.exists?String(snap.data().alias||""):"";
+      if(S.user===u && now!==mine){ toastEl("本據點的密碼已重新設定，請用新的密碼重新登入"); logout(); }
+    }, ()=>{}));
+  }
   render();
 }
 </script>
