@@ -608,6 +608,20 @@ function downloadProjectXlsx(p){
   });
 }
 
+/* 管理頁「匯出 Excel」：只匯出各據點回覆的文字訊息（不含附件、統計題目） */
+function downloadTextXlsx(p){
+  xlsRun(XLSX=>{
+    const rows=[["據點代碼","據點","狀態","文字訊息"]];
+    for(const s of SITES.filter(s=>inProj(p,s)||S.replies[replyKey(p.id,s.code)])){
+      const r=S.replies[replyKey(p.id,s.code)];
+      rows.push([s.code,s.name,r?"已回覆":isDone(p.id,s.code)?"已回覆（僅放檔案）":"未回覆",r?.text||""]);
+    }
+    const wb=XLSX.utils.book_new();
+    xlsAdd(XLSX,wb,"文字訊息",xlsSheet(XLSX,rows,[10,12,16,90]));
+    xlsSave(XLSX,wb,p.title+"_文字訊息");
+  });
+}
+
 /* ---------- 管理：統計題目的設定 ---------- */
 function qEdInner(qs){
   return qs.map((q,i)=>`<div class="qed" data-qi="${i}">
@@ -1565,7 +1579,7 @@ function renderAdmin(){
     const canClear = p.status==="closed" && st.count>0;
     return `<div class="card"><div class="row"><div class="grow title">${esc(p.title)}</div>${p.status==="closed"?`<span class="pill closed">已結案</span>`:`<span class="pill ok">進行中</span>`}</div>
     <div class="meta" style="margin-top:4px">對象：${esc(groupsText(p))} · ${isShare(p)?"檔案放共用資料夾 · ":""}${p.deadline?"期限 "+esc(p.deadline)+" · ":""}回覆 ${countReplies(p.id)}/${projTotal(p)}${fileMeta}</div>
-    <div class="row" style="margin-top:10px"><button type="button" class="btn sm" data-edit="${p.id}">編輯</button><button type="button" class="btn sm" data-toggle="${p.id}" ${anyJob?"disabled":""}>${p.status==="closed"?"重新開放":"結案"}</button>${p.status==="closed"&&canArchive(p)?`<button type="button" class="btn sm" data-arc="${p.id}" ${anyJob?"disabled":""}>存到共用資料夾</button>`:""}${canClear?`<button type="button" class="btn sm" data-clear="${p.id}" ${anyJob?"disabled":""}>清除附件</button>`:""}<button type="button" class="btn sm danger" data-del="${p.id}" ${busy||arcBusy?"disabled":""}>刪除</button></div>
+    <div class="row" style="margin-top:10px"><button type="button" class="btn sm" data-edit="${p.id}">編輯</button><button type="button" class="btn sm" data-toggle="${p.id}" ${anyJob?"disabled":""}>${p.status==="closed"?"重新開放":"結案"}</button>${p.status==="closed"&&canArchive(p)?`<button type="button" class="btn sm" data-arc="${p.id}" ${anyJob?"disabled":""}>存到共用資料夾</button>`:""}${canClear?`<button type="button" class="btn sm" data-clear="${p.id}" ${anyJob?"disabled":""}>清除附件</button>`:""}<button type="button" class="btn sm" data-xls-text="${p.id}">匯出 Excel</button><button type="button" class="btn sm danger" data-del="${p.id}" ${busy||arcBusy?"disabled":""}>刪除</button></div>
     ${arcBusy?`<div class="notice" style="margin-top:8px" id="arcProg">${arcProgText()}</div>`:arcPanelHTML(p)}
     ${S.scan&&S.scan.pid===p.id?`<div class="notice" style="margin-top:8px" id="scanProg">${S.scan.create?"建立資料夾並掃描":"掃描"}中 ${S.scan.done}/${S.scan.total}…</div>`:""}
     ${busy?`<div class="notice" style="margin-top:8px" id="clr-prog">清除中 ${S.clearing.done}/${S.clearing.total}…</div>`:""}
@@ -1647,6 +1661,7 @@ function renderAdmin(){
   app.querySelectorAll("[data-toggle]").forEach(b=>b.addEventListener("click",async()=>{ const p=S.projects.find(x=>x.id===b.dataset.toggle);
     if(p.status!=="closed" && canArchive(p)){ arcOpen(p); return; }   // 結案＝先把資料存到共用資料夾
     try{ await S.db.collection("projects").doc(p.id).update({status:p.status==="closed"?"open":"closed"}); }catch(e){toastEl("更新失敗");} }));
+  app.querySelectorAll("[data-xls-text]").forEach(b=>b.addEventListener("click",()=>{ const p=S.projects.find(x=>x.id===b.dataset.xlsText); if(p) downloadTextXlsx(p); }));
   app.querySelectorAll("[data-del]").forEach(b=>b.addEventListener("click",()=>{ document.getElementById("confirm-"+b.dataset.del).hidden=false; }));
   app.querySelectorAll("[data-del-yes]").forEach(b=>b.addEventListener("click",async()=>{ const pid=b.dataset.delYes; b.disabled=true;
     const files=[...projectFileList(pid), ...(S.projects.find(x=>x.id===pid)?.bodyFiles||[])];
