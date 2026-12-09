@@ -52,7 +52,7 @@ main{max-width:760px;margin:0 auto;padding-block:16px 48px;
 .btn.sm{min-height:36px;padding:6px 12px;font-size:14px}
 .field{display:flex;flex-direction:column;gap:6px}
 .field label{font-size:13px;color:var(--muted);font-weight:500}
-input[type=text],input[type=password],input[type=date],textarea,select{width:100%;border:1px solid var(--line);background:var(--bg);border-radius:8px;padding:10px 12px;min-height:44px}
+input[type=text],input[type=password],input[type=date],input[type=number],textarea,select{width:100%;border:1px solid var(--line);background:var(--bg);border-radius:8px;padding:10px 12px;min-height:44px}
 textarea{min-height:110px;resize:vertical}
 .form{display:flex;flex-direction:column;gap:12px}
 .body-text{white-space:pre-wrap;word-break:break-word}
@@ -118,6 +118,24 @@ code{font-family:var(--mono);font-size:13px;background:var(--bg);padding:1px 5px
 .editor{min-height:140px;max-height:70vh;overflow:auto;border:1px solid var(--line);background:var(--bg);border-radius:8px;padding:10px 12px}
 .editor:empty::before{content:attr(data-ph);color:var(--muted)}
 .editor img{cursor:default}
+.ans{margin:2px 0 4px;line-height:1.7}
+.qs{border-top:1px solid var(--line);margin-top:12px;padding-top:12px}
+.qs-row{display:grid;grid-template-columns:minmax(72px,34%) 1fr 2.5em;gap:8px;align-items:center;margin-top:8px}
+.qs-row>b{text-align:right;font-variant-numeric:tabular-nums}
+.qs-names{font-size:12px;color:var(--muted);margin-top:4px;overflow-wrap:anywhere}
+.qs-proj{margin-top:14px}
+.qs-proj+.qs-proj{border-top:3px solid var(--line);padding-top:14px}
+.tiles{display:grid;grid-template-columns:repeat(auto-fit,minmax(110px,1fr));gap:12px}
+.tbl-wrap{overflow-x:auto;margin-top:10px}
+.tbl{width:100%;border-collapse:collapse;font-size:13px;font-variant-numeric:tabular-nums}
+.tbl th,.tbl td{padding:8px;border-bottom:1px solid var(--line);text-align:right;white-space:nowrap}
+.tbl th{color:var(--muted);font-weight:500}
+.tbl th:first-child,.tbl td:first-child{text-align:left}
+.qed{border:1px solid var(--line);border-radius:8px;padding:8px;margin-bottom:8px;display:flex;flex-direction:column;gap:8px}
+.qed .row{flex-wrap:nowrap;gap:8px}
+.qed .row input{flex:1;min-width:0}
+.qed select{width:auto;flex:none}
+.qed .rm{flex:none;background:var(--surface);border:1px solid var(--line);border-radius:999px;width:36px;height:36px;cursor:pointer;line-height:1;font-size:18px}
 :focus-visible{outline:2px solid var(--accent);outline-offset:2px}
 </style>
 </head>
@@ -131,6 +149,7 @@ code{font-family:var(--mono);font-size:13px;background:var(--bg);padding:1px 5px
   <div class="tabs" role="tablist">
     <button class="tab" role="tab" aria-selected="true" data-view="home" type="button">公告</button>
     <button class="tab" role="tab" aria-selected="false" data-view="dash" type="button">儀表板</button>
+    <button class="tab" role="tab" aria-selected="false" data-view="stats" type="button" hidden>統計</button>
     <button class="tab" role="tab" aria-selected="false" data-view="admin" type="button">管理</button>
   </div>
 </header>
@@ -292,12 +311,13 @@ const S = {
   draft:{}, uploading:false, editingProject:null, acct:null,
   shareCfg:null, shareDraft:null, rm:null, arc:null, archiving:null, scan:null, autoScan:null, rootHandle:null,
   store:null, clearing:null, orphanJob:null, orphConfirm:false, focusSite:null, editSite:null, zipping:null, filter:"all",
+  statRange:"open", statSort:"site", statSite:null, xlsBusy:false,
   accounts:null, alias:"", resetReqs:[], pwReset:null, acctErr:null, rsSite:"", loginView:null, forgotSite:""
 };
 const withTimeout = (p,ms) => Promise.race([p,new Promise((_,rej)=>setTimeout(()=>rej(Object.assign(new Error("timeout"),{code:"unavailable"})),ms))]);
 const LS = { get:k=>{try{return localStorage.getItem(k);}catch(e){return null;}}, set:(k,v)=>{try{localStorage.setItem(k,v);}catch(e){}}, del:k=>{try{localStorage.removeItem(k);}catch(e){}} };
 ["pass","admin"].forEach(k=>LS.del(k));   // 舊版通關密碼紀錄，已不使用
-try{ const v=location.hash.replace("#",""); if(["home","dash","admin"].includes(v)) S.view=v; }catch(e){}
+try{ const v=location.hash.replace("#",""); if(["home","dash","stats","admin"].includes(v)) S.view=v; }catch(e){}
 
 const app = document.getElementById("app");
 const toastEl = (()=>{let t=null,timer=null;return (msg)=>{ if(t) t.remove(); clearTimeout(timer); t=document.createElement("div"); t.className="toast"; t.textContent=msg; document.body.appendChild(t); timer=setTimeout(()=>{t&&t.remove();t=null;},String(msg).length>30?6000:2600); };})();
@@ -327,9 +347,310 @@ function replyFilesHTML(r){
   return filesHTML(r.files,false);
 }
 
+/* ---------- 統計題目與自動彙整 ----------
+   專案可以設「統計題目」（存在專案的 questions 欄位）：[{id,label,type,options,unit}]
+     type＝single（單選）、multi（複選）、number（數字）；options 給單選／複選用，unit 給數字用。
+   據點回覆時要作答，答案存在回覆的 answers 欄位：{題目id: 選項文字 | [選項文字…] | 數字}。
+   統計都是直接從目前的專案與回覆算出來的，不另外存檔，所以任何時候打開都是最新的數字。
+   Firestore 規則不用改（規則沒有限制專案與回覆的其他欄位）。 */
+const Q_TYPES = {single:"單選", multi:"複選", number:"數字"};
+const Q_MAX = 12, Q_OPT_MAX = 12;
+const newQid = () => "q"+Date.now().toString(36)+Math.random().toString(36).slice(2,6);
+const projQs = p => Array.isArray(p?.questions) ? p.questions.filter(q=>q && q.id && q.label && Q_TYPES[q.type]) : [];
+const qOpts = q => Array.isArray(q?.options) ? q.options : [];
+const qTitle = q => q.label + (q.type==="number" && q.unit ? `（${q.unit}）` : "");
+const parseOpts = t => [...new Set(String(t||"").split(/[、,，;；\n]/).map(x=>x.trim().slice(0,40)).filter(Boolean))].slice(0,Q_OPT_MAX);
+const fmtNum = n => Number(n).toLocaleString("zh-TW",{maximumFractionDigits:2});
+const pctText = (a,b) => b ? Math.round(a/b*100)+"%" : "－";
+/* 取出某筆回覆對某題的答案；沒作答（或題型改過、對不上）回傳 null */
+function ansOf(r,q){
+  const v=r?.answers?.[q.id];
+  if(q.type==="number") return typeof v==="number" && isFinite(v) ? v : null;
+  if(q.type==="multi"){ const a=Array.isArray(v)?v.filter(x=>typeof x==="string"&&x):[]; return a.length?a:null; }
+  return typeof v==="string" && v ? v : null;
+}
+function ansText(r,q){
+  const a=ansOf(r,q); if(a==null) return "";
+  if(q.type==="number") return fmtNum(a)+(q.unit?" "+q.unit:"");
+  return Array.isArray(a) ? a.join("、") : a;
+}
+const ansCell = (r,q) => { const a=ansOf(r,q); return a==null ? "" : Array.isArray(a) ? a.join("、") : a; };   // 給 Excel／CSV 用：數字維持數字
+const ansLines = (p,r) => projQs(p).map(q=>`${q.label}：${ansText(r,q)||"（未作答）"}`).join("\n");
+const mkDraft = r => ({text:r?.text||"", files:[...(r?.files||[])], answers:{...(r?.answers||{})}});
+function answersHTML(p,r){
+  const qs=projQs(p); if(!qs.length) return "";
+  return `<div class="ans">${qs.map(q=>{ const t=ansText(r,q); return `<div><span class="meta">${esc(q.label)}：</span>${t?`<b>${esc(t)}</b>`:`<span class="meta">未作答</span>`}</div>`; }).join("")}</div>`;
+}
+/* 回覆表單裡的統計題目 */
+function qFieldsHTML(p,d,pre){
+  return projQs(p).map(q=>{
+    const v=d.answers?.[q.id];
+    if(q.type==="number") return `<div class="field"><label for="${pre}${q.id}">${esc(qTitle(q))}</label><input type="number" inputmode="decimal" min="0" step="any" id="${pre}${q.id}" data-q="${q.id}" value="${typeof v==="number"?v:""}" placeholder="請填數字，沒有請填 0"></div>`;
+    const multi=q.type==="multi";
+    return `<div class="field"><label>${esc(q.label)}${multi?"（可複選）":""}</label><div class="row">${qOpts(q).map(o=>`<label class="opt" style="min-width:140px"><input type="${multi?"checkbox":"radio"}" name="${pre}${q.id}" data-q="${q.id}" value="${esc(o)}" ${(multi?Array.isArray(v)&&v.includes(o):v===o)?"checked":""}>${esc(o)}</label>`).join("")}</div></div>`;
+  }).join("");
+}
+function bindQFields(p,d){
+  d.answers=d.answers||{};
+  app.querySelectorAll("[data-q]").forEach(el=>el.addEventListener(el.type==="number"?"input":"change",()=>{
+    const q=projQs(p).find(x=>x.id===el.dataset.q); if(!q) return;
+    if(q.type==="number"){ const n=el.value.trim()===""?NaN:Number(el.value); if(isFinite(n)) d.answers[q.id]=n; else delete d.answers[q.id]; }
+    else if(q.type==="multi") d.answers[q.id]=[...app.querySelectorAll("[data-q]:checked")].filter(x=>x.dataset.q===q.id).map(x=>x.value);
+    else d.answers[q.id]=el.value;
+  }));
+}
+/* 送出前檢查：每一題都要作答。回傳 {answers} 或 {err} */
+function checkAnswers(p,d,old){
+  const answers={...(old?.answers||{})};   // 已經從專案拿掉的題目，原本的答案照樣留著
+  for(const q of projQs(p)){
+    const v=d.answers?.[q.id];
+    if(q.type==="number"){ if(typeof v!=="number"||!isFinite(v)||v<0) return {err:`請填寫「${q.label}」（請填數字，沒有請填 0）`}; answers[q.id]=v; }
+    else if(q.type==="multi"){ const a=(Array.isArray(v)?v:[]).filter(o=>qOpts(q).includes(o)); if(!a.length) return {err:`請勾選「${q.label}」`}; answers[q.id]=a; }
+    else { if(typeof v!=="string"||!qOpts(q).includes(v)) return {err:`請點選「${q.label}」`}; answers[q.id]=v; }
+  }
+  return {answers};
+}
+
+/* 單一題目的統計：只算專案對象內的據點 */
+function qStats(p,q){
+  const rows=projSites(p).map(s=>{ const r=S.replies[replyKey(p.id,s.code)]; return {s,r,a:ansOf(r,q)}; });
+  const ans=rows.filter(x=>x.a!=null);
+  const out={q, total:rows.length, answered:ans.length, noAns:rows.filter(x=>x.r&&x.a==null).map(x=>x.s), pending:rows.filter(x=>!x.r).map(x=>x.s)};
+  if(q.type==="number"){
+    out.sum=ans.reduce((a,x)=>a+x.a,0);
+    out.avg=ans.length?out.sum/ans.length:0;
+    out.list=ans.filter(x=>x.a!==0).sort((a,b)=>b.a-a.a).map(x=>({s:x.s,v:x.a}));
+    out.zero=ans.length-out.list.length;
+    out.bySec=projSections(p).map(sec=>{ const l=ans.filter(x=>sec.list.includes(x.s)); return {label:sec.label,sum:l.reduce((a,x)=>a+x.a,0),n:l.length,total:sec.list.length}; });
+  } else {
+    const labels=[...qOpts(q)];
+    ans.forEach(x=>[].concat(x.a).forEach(v=>{ if(!labels.includes(v)) labels.push(v); }));   // 選項後來被改掉的舊答案，也列出來
+    out.opts=labels.map(label=>({label,sites:ans.filter(x=>[].concat(x.a).includes(label)).map(x=>x.s)}));
+  }
+  return out;
+}
+const namesOf = l => l.map(s=>esc(s.name)).join("、");
+function qStatsBodyHTML(p){
+  return projQs(p).map(q=>{
+    const st=qStats(p,q), unit=q.unit?esc(q.unit):"";
+    const tail=(st.noAns.length?`<div class="qs-names">已回覆但未作答 ${st.noAns.length}：${namesOf(st.noAns)}</div>`:"")
+      +(st.pending.length?`<div class="qs-names">尚未回覆 ${st.pending.length} 個據點</div>`:"");
+    if(q.type==="number") return `<div class="qs"><div class="row"><div class="grow"><b>${esc(q.label)}</b></div><span class="meta">數字 · 已填 ${st.answered}/${st.total}</span></div>
+      <div class="usage-line"><span class="big">${fmtNum(st.sum)}</span><span class="meta">${unit?unit+" · ":""}合計${st.answered?` · 平均 ${fmtNum(st.avg)}`:""}</span></div>
+      ${st.bySec.length>1?`<div class="qs-names">${st.bySec.map(b=>`${esc(b.label)} ${fmtNum(b.sum)}`).join(" · ")}</div>`:""}
+      ${st.list.length?`<div class="qs-names">${st.list.map(x=>`${esc(x.s.name)} ${fmtNum(x.v)}`).join("、")}${st.zero?`；其餘 ${st.zero} 個據點為 0`:""}</div>`:""}${tail}</div>`;
+    return `<div class="qs"><div class="row"><div class="grow"><b>${esc(q.label)}</b></div><span class="meta">${Q_TYPES[q.type]} · 已答 ${st.answered}/${st.total}</span></div>
+      ${st.opts.map(o=>`<div class="qs-row"><span>${esc(o.label)}</span><div class="bar"><i style="width:${st.total?Math.round(o.sites.length/st.total*100):0}%"></i></div><b>${o.sites.length}</b></div>${o.sites.length?`<div class="qs-names">${namesOf(o.sites)}</div>`:""}`).join("")}${tail}</div>`;
+  }).join("");
+}
+function qStatsCardHTML(p){
+  if(!projQs(p).length) return "";
+  return `<div class="card"><div class="row"><div class="grow section-h">統計結果</div>${S.canEdit?`<button type="button" class="btn sm" id="xlsProj">下載 Excel</button>`:""}</div>
+    <div class="meta" style="margin-top:2px">依各據點目前的回覆自動計算，有人回覆或修改就會更新</div>${qStatsBodyHTML(p)}</div>`;
+}
+
+/* ---------- 跨專案統計（「統計」分頁，管理者） ---------- */
+const dlEnd = p => p.deadline ? new Date(p.deadline+"T23:59:59").getTime() : null;
+/* 第一次回覆的時間（舊回覆沒有記錄，用最後更新時間代替）；只放檔案沒回覆的，用掃描到的最新檔案時間 */
+function doneAt(p,code){ const r=S.replies[replyKey(p.id,code)]; return r ? (r.createdAt||r.updatedAt||"") : (scanOf(p,code)?.t||""); }
+/* 某據點在某專案的狀態：done 已回覆／late 逾期才回覆／pending 待回覆／overdue 逾期未回覆／missed 結案時未回覆 */
+function siteProjState(p,s){
+  if(isDone(p.id,s.code)){ const e=dlEnd(p), t=Date.parse(doneAt(p,s.code)); return e && t && t>e ? "late" : "done"; }
+  if(p.status!=="open") return "missed";
+  return isOverdue(p) ? "overdue" : "pending";
+}
+const STATE_TEXT = {done:"已回覆", late:"逾期才回覆", pending:"未回覆", overdue:"逾期未回覆", missed:"結案未回覆"};
+const statProjects = () => sortedProjects().filter(p=>S.statRange==="all" || p.status==="open");
+function projRow(p){
+  const sites=projSites(p), miss=sites.filter(s=>!isDone(p.id,s.code));
+  return {p, total:sites.length, done:sites.length-miss.length, miss};
+}
+function siteRow(s,ps){
+  const o={s, need:0, done:0, late:0, pending:0, overdue:0, missed:0, todo:[]};
+  for(const p of ps){ if(!inProj(p,s)) continue; o.need++;
+    const st=siteProjState(p,s);
+    if(st==="done"||st==="late") o.done++;
+    if(st==="late") o.late++;
+    if(st==="pending"||st==="overdue"){ o.pending++; o.todo.push({p,over:st==="overdue"}); }
+    if(st==="overdue") o.overdue++;
+    if(st==="missed") o.missed++;
+  }
+  return o;
+}
+function statData(){
+  const ps=statProjects(), projs=ps.map(projRow), sites=SITES.map(s=>siteRow(s,ps));
+  const need=projs.reduce((a,x)=>a+x.total,0), done=projs.reduce((a,x)=>a+x.done,0);
+  return {ps, projs, sites, need, done, pending:sites.reduce((a,x)=>a+x.pending,0), overdue:sites.reduce((a,x)=>a+x.overdue,0)};
+}
+function renderStats(){
+  const D=statData(), all=S.statRange==="all";
+  const seg=(k,cur,attr,t)=>`<button type="button" class="btn sm" ${attr}="${k}" aria-pressed="${cur===k}" style="${cur===k?"background:var(--accent);color:var(--accent-fg);border-color:var(--accent)":""}">${t}</button>`;
+  const head=`<div class="card"><div class="row"><div class="grow title">統計總覽</div><button type="button" class="btn sm primary" id="xlsAll" ${S.xlsBusy?"disabled":""}>下載 Excel</button></div>
+    <div class="meta" style="margin-top:2px">數字依目前的回覆即時計算，不需要另外按更新。</div>
+    <div class="row" style="margin-top:10px">${seg("open",S.statRange,"data-range","進行中的專案")}${seg("all",S.statRange,"data-range","全部（含已結案）")}</div>
+    <div class="tiles" style="margin-top:12px">
+      <div><div class="meta">專案數</div><div class="big">${D.ps.length}</div></div>
+      <div><div class="meta">整體回覆率</div><div class="big">${pctText(D.done,D.need)}</div></div>
+      <div><div class="meta">待回覆</div><div class="big">${D.pending}</div></div>
+      <div><div class="meta">其中已逾期</div><div class="big${D.overdue?" overdue":""}">${D.overdue}</div></div>
+    </div></div>`;
+  if(!D.ps.length){ app.innerHTML=head+`<div class="card empty">${all?"尚無專案。":"目前沒有進行中的專案。可切換到「全部（含已結案）」。"}</div>`; bindStats(); return; }
+  const projHTML=`<div class="card"><div class="section-h">各專案回覆進度</div>${D.projs.map(({p,total,done,miss})=>`
+    <div class="qs"><div class="row"><a href="#" class="grow" data-stat-proj="${p.id}" style="font-weight:700;text-decoration:none">${esc(p.title)}</a>${p.status==="closed"?`<span class="pill closed">已結案</span>`:isOverdue(p)?`<span class="pill" style="background:var(--warn-soft);color:var(--warn)">已逾期</span>`:""}</div>
+      <div class="row meta" style="margin-top:4px"><span class="grow">${p.deadline?`期限 ${esc(p.deadline)} · `:""}回覆 ${done}/${total}</span><b style="color:var(--fg)">${pctText(done,total)}</b></div>
+      <div class="bar" style="margin-top:6px"><i style="width:${total?Math.round(done/total*100):0}%"></i></div>
+      ${miss.length?`<details><summary>未回覆 ${miss.length} 個據點</summary><div class="qs-names">${projSections(p).map(sec=>{ const l=sec.list.filter(s=>miss.includes(s)); return l.length?`【${esc(sec.label)}】${namesOf(l)}`:""; }).filter(Boolean).join("<br>")}</div></details>`:`<div class="qs-names">全部據點都已回覆</div>`}
+    </div>`).join("")}</div>`;
+  const withQ=D.ps.filter(p=>projQs(p).length);
+  const qHTML=withQ.length?`<div class="card"><div class="section-h">回覆內容統計</div><div class="meta" style="margin-top:2px">有設「統計題目」的專案，自動加總各據點的答案</div>${withQ.map(p=>`<div class="qs-proj"><a href="#" data-stat-proj="${p.id}" style="font-weight:700;text-decoration:none">${esc(p.title)}</a>${qStatsBodyHTML(p)}</div>`).join("")}</div>`
+    :`<div class="card"><div class="section-h">回覆內容統計</div><div class="meta" style="margin-top:4px">目前範圍內的專案都沒有設「統計題目」。到「管理 → 新增公告」加上統計題目（例如「是否破損」「需要幾條」），各據點回覆後這裡就會自動加總。</div></div>`;
+  const cols=["應回覆","已回覆","回覆率","待回覆","逾期未回覆","逾期才回覆",...(all?["結案未回覆"]:[])];
+  const num=(v,warn)=>`<td${warn&&v?' class="overdue"':""}>${v}</td>`;
+  const tr=x=>`<tr data-stat-site="${x.s.code}" tabindex="0" style="cursor:pointer"><td>${esc(siteLabel(x.s))}</td>${num(x.need)}${num(x.done)}<td>${pctText(x.done,x.need)}</td>${num(x.pending)}${num(x.overdue,true)}${num(x.late)}${all?num(x.missed):""}</tr>`
+    +(S.statSite===x.s.code?`<tr><td colspan="${cols.length+1}" style="white-space:normal;text-align:left;background:var(--bg)">${x.todo.length?"待回覆："+x.todo.map(t=>`<a href="#" data-stat-proj="${t.p.id}">${esc(t.p.title)}</a>${t.over?`<span class="overdue">（逾期）</span>`:""}`).join("、"):"沒有待回覆的專案"}</td></tr>`:"");
+  const live=D.sites.filter(x=>x.need);
+  const body = S.statSort==="pending"
+    ? [...live].sort((a,b)=>b.overdue-a.overdue||b.pending-a.pending||(a.done/a.need)-(b.done/b.need)).map(tr).join("")
+    : SECTIONS.map(sec=>{ const l=live.filter(x=>sec.list.includes(x.s)); return l.length?`<tr><th colspan="${cols.length+1}" style="text-align:left;background:var(--bg)">${esc(sec.label)}</th></tr>`+l.map(tr).join(""):""; }).join("");
+  const siteHTML=`<div class="card"><div class="section-h">各據點配合度</div><div class="meta" style="margin-top:2px">點據點可看它還沒回覆哪些專案。「逾期才回覆」以第一次回覆的時間計算。</div>
+    <div class="row" style="margin-top:8px">${seg("site",S.statSort,"data-sort","依據點順序")}${seg("pending",S.statSort,"data-sort","待回覆多的排前面")}</div>
+    <div class="tbl-wrap"><table class="tbl"><thead><tr><th>據點</th>${cols.map(c=>`<th>${c}</th>`).join("")}</tr></thead><tbody>${body}</tbody></table></div></div>`;
+  app.innerHTML=head+projHTML+qHTML+siteHTML;
+  bindStats();
+}
+function bindStats(){
+  app.querySelectorAll("[data-range]").forEach(b=>b.addEventListener("click",()=>{ S.statRange=b.dataset.range; render(); }));
+  app.querySelectorAll("[data-sort]").forEach(b=>b.addEventListener("click",()=>{ S.statSort=b.dataset.sort; render(); }));
+  app.querySelectorAll("[data-stat-proj]").forEach(a=>a.addEventListener("click",ev=>{ ev.preventDefault(); ev.stopPropagation(); S.view="dash"; S.projectId=a.dataset.statProj; S.focusSite=null; S.editSite=null; S.filter="all"; try{location.hash="dash";}catch(e){} render(); window.scrollTo({top:0}); }));
+  const toggle=r=>{ S.statSite = S.statSite===r.dataset.statSite ? null : r.dataset.statSite; render(); };
+  app.querySelectorAll("[data-stat-site]").forEach(r=>{ r.addEventListener("click",()=>toggle(r)); r.addEventListener("keydown",ev=>{ if(ev.key==="Enter") toggle(r); }); });
+  document.getElementById("xlsAll")?.addEventListener("click",downloadStatsXlsx);
+}
+
+/* ---------- 下載 Excel ---------- */
+function loadXLSX(){
+  if(window.XLSX) return Promise.resolve(window.XLSX);
+  return new Promise((res,rej)=>{ const sc=document.createElement("script"); sc.src="https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js"; sc.onload=()=>window.XLSX?res(window.XLSX):rej(new Error("xlsx")); sc.onerror=()=>rej(new Error("xlsx")); document.head.appendChild(sc); });
+}
+const whenText = iso => iso ? new Date(iso).toLocaleString("zh-TW") : "";
+/* rows＝二維陣列（第一列是標題）；widths＝各欄寬度（字數）；pct＝要顯示成百分比的欄位 */
+function xlsSheet(XLSX,rows,widths,pct=[]){
+  const ws=XLSX.utils.aoa_to_sheet(rows);
+  ws["!cols"]=widths.map(w=>({wch:w}));
+  for(const c of pct) for(let r=1;r<rows.length;r++){ const cell=ws[XLSX.utils.encode_cell({r,c})]; if(cell && cell.t==="n") cell.z="0%"; }
+  if(rows.length>1) ws["!autofilter"]={ref:XLSX.utils.encode_range({s:{r:0,c:0},e:{r:rows.length-1,c:rows[0].length-1}})};
+  return ws;
+}
+function xlsAdd(XLSX,wb,name,ws){
+  let base=String(name).replace(/[\\\/?*\[\]:]/g,"_").replace(/^'+|'+$/g,"").trim().slice(0,28)||"工作表", n=base, k=1;
+  while(wb.SheetNames.includes(n)) n=`${base}(${++k})`;
+  XLSX.utils.book_append_sheet(wb,ws,n);
+}
+const rate = (a,b) => b ? a/b : "";
+/* 一個專案的各據點回覆明細（含各題答案） */
+function projDetailRows(p){
+  const qs=projQs(p);
+  const rows=[["據點代碼","據點","類別","狀態","回覆時間",...qs.map(qTitle),qs.length?"補充說明":"回覆內容","附件數"]];
+  for(const s of projSites(p)){
+    const r=S.replies[replyKey(p.id,s.code)], st=siteProjState(p,s);
+    rows.push([s.code,s.name,s.group,STATE_TEXT[st]+(!r&&isDone(p.id,s.code)?"（僅放檔案）":""),whenText(r?.updatedAt),...qs.map(q=>ansCell(r,q)),r?.text||"",r?(r.files||[]).length+(r.archivedNames||[]).length:""]);
+  }
+  return rows;
+}
+/* 題目統計（長表）：每個選項／每個數字小計一列 */
+function qStatRows(ps){
+  const rows=[["專案","題目","題型","項目","數值","單位","據點"]];
+  for(const p of ps) for(const q of projQs(p)){
+    const st=qStats(p,q), names=l=>l.map(s=>s.name).join("、");
+    if(q.type==="number"){
+      rows.push([p.title,q.label,"數字","合計",st.sum,q.unit||"",st.list.map(x=>`${x.s.name} ${fmtNum(x.v)}`).join("、")]);
+      st.bySec.forEach(b=>rows.push([p.title,q.label,"數字",b.label+" 小計",b.sum,q.unit||"",""]));
+      rows.push([p.title,q.label,"數字","已填據點數",st.answered,"個",""]);
+    } else st.opts.forEach(o=>rows.push([p.title,q.label,Q_TYPES[q.type],o.label,o.sites.length,"個據點",names(o.sites)]));
+    if(st.noAns.length) rows.push([p.title,q.label,Q_TYPES[q.type],"已回覆但未作答",st.noAns.length,"個據點",names(st.noAns)]);
+    rows.push([p.title,q.label,Q_TYPES[q.type],"尚未回覆",st.pending.length,"個據點",names(st.pending)]);
+  }
+  return rows;
+}
+function xlsSave(XLSX,wb,name){
+  const d=new Date(), pad=n=>String(n).padStart(2,"0");
+  XLSX.writeFile(wb,`${safeName(name)}_${d.getFullYear()}${pad(d.getMonth()+1)}${pad(d.getDate())}_${pad(d.getHours())}${pad(d.getMinutes())}.xlsx`,{compression:true});
+}
+async function xlsRun(fn){
+  if(S.xlsBusy) return; S.xlsBusy=true; toastEl("正在產生 Excel…");
+  try{ const XLSX=await loadXLSX(); fn(XLSX); toastEl("已開始下載"); }
+  catch(e){ toastEl(e?.message==="xlsx"?"無法載入 Excel 元件，請檢查網路後再試":"產生 Excel 失敗，請再試一次"); }
+  S.xlsBusy=false;
+}
+function downloadStatsXlsx(){
+  xlsRun(XLSX=>{
+    const D=statData(), wb=XLSX.utils.book_new(), names=l=>l.map(s=>s.name).join("、");
+    xlsAdd(XLSX,wb,"專案回覆進度",xlsSheet(XLSX,[["專案","狀態","期限","對象","應回覆","已回覆","回覆率","未回覆數","未回覆據點"],
+      ...D.projs.map(({p,total,done,miss})=>[p.title,p.status==="closed"?"已結案":isOverdue(p)?"進行中（已逾期）":"進行中",p.deadline||"",groupsText(p),total,done,rate(done,total),miss.length,names(miss)])],[32,14,12,20,8,8,8,9,80],[6]));
+    xlsAdd(XLSX,wb,"據點配合度",xlsSheet(XLSX,[["據點代碼","據點","類別","應回覆","已回覆","回覆率","待回覆","逾期未回覆","逾期才回覆","結案未回覆","待回覆的專案"],
+      ...D.sites.filter(x=>x.need).map(x=>[x.s.code,x.s.name,x.s.group,x.need,x.done,rate(x.done,x.need),x.pending,x.overdue,x.late,x.missed,x.todo.map(t=>t.p.title+(t.over?"（逾期）":"")).join("、")])],[10,12,8,8,8,8,8,11,11,11,80],[5]));
+    xlsAdd(XLSX,wb,"回覆對照表",xlsSheet(XLSX,[["據點代碼","據點",...D.ps.map(p=>p.title)],
+      ...SITES.map(s=>[s.code,s.name,...D.ps.map(p=>inProj(p,s)?STATE_TEXT[siteProjState(p,s)]:"－")])],[10,12,...D.ps.map(()=>16)]));
+    const withQ=D.ps.filter(p=>projQs(p).length);
+    if(withQ.length){
+      xlsAdd(XLSX,wb,"題目統計",xlsSheet(XLSX,qStatRows(withQ),[32,28,8,18,8,8,80]));
+      withQ.forEach(p=>{ const rows=projDetailRows(p); xlsAdd(XLSX,wb,p.title,xlsSheet(XLSX,rows,[10,12,8,14,20,...projQs(p).map(()=>16),40,8])); });
+    }
+    xlsSave(XLSX,wb,"外據點統計"+(S.statRange==="all"?"_全部":"_進行中"));
+  });
+}
+function downloadProjectXlsx(p){
+  xlsRun(XLSX=>{
+    const wb=XLSX.utils.book_new();
+    if(projQs(p).length) xlsAdd(XLSX,wb,"統計結果",xlsSheet(XLSX,qStatRows([p]),[32,28,8,18,8,8,80]));
+    xlsAdd(XLSX,wb,"各據點回覆",xlsSheet(XLSX,projDetailRows(p),[10,12,8,14,20,...projQs(p).map(()=>16),40,8]));
+    xlsSave(XLSX,wb,p.title+"_統計");
+  });
+}
+
+/* ---------- 管理：統計題目的設定 ---------- */
+function qEdInner(qs){
+  return qs.map((q,i)=>`<div class="qed" data-qi="${i}">
+      <div class="row"><input type="text" data-qf="label" placeholder="題目，例：樓梯止滑條是否破損" value="${esc(q.label||"")}" maxlength="80" aria-label="第 ${i+1} 題的題目">
+        <select data-qf="type" aria-label="第 ${i+1} 題的題型">${Object.entries(Q_TYPES).map(([k,t])=>`<option value="${k}" ${q.type===k?"selected":""}>${t}</option>`).join("")}</select>
+        <button type="button" class="rm" data-q-rm aria-label="刪除第 ${i+1} 題">×</button></div>
+      ${q.type==="number"
+        ?`<input type="text" data-qf="unit" placeholder="單位（可不填），例：條" value="${esc(q.unit||"")}" maxlength="10" aria-label="第 ${i+1} 題的單位">`
+        :`<input type="text" data-qf="optsText" placeholder="選項，用「、」分開，例：有破損、無破損" value="${esc(q.optsText??qOpts(q).join("、"))}" aria-label="第 ${i+1} 題的選項">`}
+    </div>`).join("")
+    +`<div class="row"><button type="button" class="btn sm" id="qAdd" ${qs.length>=Q_MAX?"disabled":""}>＋ 新增統計題目</button><span class="meta grow">單選、複選：統計各選項有幾個據點；數字：自動加總</span></div>`;
+}
+function qEditorHTML(e){
+  return `<div class="field"><label>統計題目（可不設）</label><div id="qEd">${qEdInner(e?.questions||[])}</div>
+    <div class="meta">設了題目後，各據點回覆時要先作答，「儀表板」與「統計」會自動彙整。${e?.id?"專案已有回覆後才新增或修改題目，先前回覆的據點會列為「未作答」，需請它們補填。":""}</div></div>`;
+}
+function bindQEd(d){
+  const box=document.getElementById("qEd"); if(!box) return;
+  const redraw=()=>{ box.innerHTML=qEdInner(d.questions); bindQEd(d); };
+  box.querySelectorAll(".qed").forEach(row=>{
+    const q=d.questions[Number(row.dataset.qi)]; if(!q) return;
+    row.querySelectorAll("[data-qf]").forEach(el=>el.addEventListener(el.tagName==="SELECT"?"change":"input",()=>{ q[el.dataset.qf]=el.value; if(el.tagName==="SELECT") redraw(); }));
+    row.querySelector("[data-q-rm]").addEventListener("click",()=>{ d.questions.splice(d.questions.indexOf(q),1); redraw(); });
+  });
+  document.getElementById("qAdd")?.addEventListener("click",()=>{ d.questions.push({id:newQid(),label:"",type:"single",options:[],optsText:""}); redraw(); box.querySelector(".qed:last-of-type [data-qf=label]")?.focus(); });
+}
+/* 存檔前整理題目。回傳 {questions} 或 {err} */
+function cleanQuestions(list){
+  const questions=[];
+  for(const q of list||[]){
+    const label=String(q.label||"").trim().slice(0,80), type=Q_TYPES[q.type]?q.type:"single";
+    const opts=parseOpts(q.optsText??qOpts(q).join("、")), unit=String(q.unit||"").trim().slice(0,10);
+    if(!label){ if(type==="number" ? !unit : !opts.length) continue; return {err:"有統計題目還沒填題目名稱"}; }
+    if(questions.some(x=>x.label===label)) return {err:`統計題目「${label}」重複了`};
+    if(type==="number") questions.push({id:q.id||newQid(),label,type,unit});
+    else { if(opts.length<2) return {err:`統計題目「${label}」至少要有 2 個選項（用「、」分開）`}; questions.push({id:q.id||newQid(),label,type,options:opts}); }
+  }
+  return {questions};
+}
+
 /* ---------- 導覽 ---------- */
 document.querySelectorAll(".tab").forEach(b=>b.addEventListener("click",()=>{ S.view=b.dataset.view; S.projectId=null; S.focusSite=null; S.editSite=null; try{location.hash=S.view;}catch(e){} render(); }));
-window.addEventListener("hashchange",()=>{ const v=location.hash.replace("#",""); if(["home","dash","admin"].includes(v)&&v!==S.view){S.view=v;S.projectId=null;render();} });
+window.addEventListener("hashchange",()=>{ const v=location.hash.replace("#",""); if(["home","dash","stats","admin"].includes(v)&&v!==S.view){S.view=v;S.projectId=null;render();} });
 document.getElementById("siteChip").addEventListener("click",()=>{ if(!S.user) return; S.view="account"; S.projectId=null; render(); });
 
 /* ---------- 渲染 ---------- */
@@ -337,8 +658,9 @@ document.getElementById("siteChip").addEventListener("click",()=>{ if(!S.user) r
 function tabBadge(){ const t=document.querySelector('.tab[data-view="admin"]'); if(!t) return; const n=S.canEdit?(S.resetReqs||[]).length:0; t.textContent="管理"+(n?`（${n}）`:""); }
 function render(){
   const adminTab=document.querySelector('.tab[data-view="admin"]'); if(adminTab) adminTab.hidden=!S.canEdit;
+  const statsTab=document.querySelector('.tab[data-view="stats"]'); if(statsTab) statsTab.hidden=!S.canEdit;
   tabBadge();
-  if(S.view==="admin" && S.user && !S.canEdit) S.view="home";
+  if((S.view==="admin"||S.view==="stats") && S.user && !S.canEdit) S.view="home";
   document.querySelectorAll(".tab").forEach(b=>b.setAttribute("aria-selected", String(b.dataset.view===S.view)));
   const chip=document.getElementById("siteChip");
   chip.hidden = !S.user;
@@ -350,10 +672,11 @@ function render(){
   if(S.view==="password") return renderPassword(false);
   if(S.view==="account") return renderAccount();
   if(S.view==="pick") return S.canEdit ? renderPick(false) : renderAccount();
-  if(S.canEdit && !S.site && S.view!=="admin" && S.view!=="dash"){ renderPick(true); return; }
+  if(S.canEdit && !S.site && S.view!=="admin" && S.view!=="dash" && S.view!=="stats"){ renderPick(true); return; }
   if(!S.loaded){ app.innerHTML=`<div class="empty">載入中…</div>`; return; }
   if(S.view==="home") return S.projectId ? renderProject() : renderHome();
   if(S.view==="dash") return S.projectId ? renderDashProject() : renderDash();
+  if(S.view==="stats") return renderStats();
   if(S.view==="admin") return renderAdmin();
 }
 
@@ -651,7 +974,7 @@ app.addEventListener("click",ev=>{
 function renderProject(){
   const p=S.projects.find(x=>x.id===S.projectId); if(!p){S.projectId=null;return renderHome();}
   const key=replyKey(p.id,S.site), r=S.replies[key], site=siteByCode[S.site];
-  const d = S.draft[key] || (S.draft[key]={text:r?.text||"",files:[...(r?.files||[])]});
+  const d = S.draft[key] || (S.draft[key]=mkDraft(r));
   const need = inProj(p,site), canReply = p.status==="open" && need;
   app.innerHTML=`
     <button type="button" class="back" id="back">‹ 返回公告列表</button>
@@ -667,7 +990,8 @@ function renderProject(){
       ${r?`<div class="meta" style="margin-top:4px">最後更新 ${fmtDate(r.updatedAt)}</div>`:isDone(p.id,S.site)?`<div class="meta" style="margin-top:4px">已在共用資料夾放入檔案，視為已回覆；如有需要仍可在下方補充說明。</div>`:""}
       ${canReply?`
       <div class="form" style="margin-top:10px">
-        <div class="field"><label for="replyText">回覆內容</label><textarea id="replyText" placeholder="請填寫本據點的確認結果或說明">${esc(d.text)}</textarea></div>
+        ${qFieldsHTML(p,d,"rq_")}
+        <div class="field"><label for="replyText">${projQs(p).length?"補充說明（可不填）":"回覆內容"}</label><textarea id="replyText" placeholder="${projQs(p).length?"有需要補充的再填寫":"請填寫本據點的確認結果或說明"}">${esc(d.text)}</textarea></div>
         ${isShare(p)?shareFieldHTML(p,S.site,d,"fileList"):`<div class="field"><label>附件（${FILE_KINDS_TEXT}）</label>
           <div id="fileList">${filesHTML(d.files,true)}</div>
           <div class="row">
@@ -677,7 +1001,7 @@ function renderProject(){
           </div>
         </div>`}
         <div class="row"><button type="button" class="btn primary grow" id="submitReply">${r?"更新回覆":"送出回覆"}</button></div>
-      </div>`:`<div class="body-text" style="margin-top:8px">${r?esc(r.text):need?"<span class='meta'>本據點未回覆，專案已結案。</span>":`<span class='meta'>本專案只需要${esc(groupsText(p))}回覆，本據點不需回覆。</span>`}</div>${r?`<div style="margin-top:8px">${replyAttachHTML(p,S.site,r)}</div>`:""}`}
+      </div>`:`<div style="margin-top:8px">${r?answersHTML(p,r):""}</div><div class="body-text">${r?esc(r.text):need?"<span class='meta'>本據點未回覆，專案已結案。</span>":`<span class='meta'>本專案只需要${esc(groupsText(p))}回覆，本據點不需回覆。</span>`}</div>${r?`<div style="margin-top:8px">${replyAttachHTML(p,S.site,r)}</div>`:""}`}
     </div>
     <div class="card">
       <div class="section-h">各據點回覆狀況</div>
@@ -687,6 +1011,7 @@ function renderProject(){
   hydrateRich(app);
   if(!canReply) return;
   const ta=document.getElementById("replyText"); ta.addEventListener("input",()=>{d.text=ta.value;});
+  bindQFields(p,d);
   const fi=document.getElementById("fileInput");
   if(fi){ document.getElementById("addFile").addEventListener("click",()=>fi.click());
     fi.addEventListener("change",()=>handleFiles(fi.files,d,key,"fileList","upMsg","addFile")); }
@@ -758,11 +1083,13 @@ async function submitReply(p,d,key){ await saveReply(p,S.site,d,key,document.get
 /* 儲存某據點的回覆；管理者存檔時順便刪掉被移除的舊附件（據點帳號沒有刪除權限，舊檔留給「儲存空間」清理） */
 async function saveReply(p,code,d,key,btn){
   if(S.uploading){toastEl("檔案還在上傳中");return false;}
-  if(!d.text.trim() && !d.files.length){toastEl(isShare(p)?"請填寫回覆內容（例如：檔案已放入共用資料夾）":"請填寫回覆內容或加入附件");return false;}
+  const ck=checkAnswers(p,d,S.replies[key]);
+  if(ck.err){toastEl(ck.err);return false;}
+  if(!projQs(p).length && !d.text.trim() && !d.files.length){toastEl(isShare(p)?"請填寫回覆內容（例如：檔案已放入共用資料夾）":"請填寫回覆內容或加入附件");return false;}
   if(btn) btn.disabled=true;
-  const oldFiles=(S.replies[key]?.files)||[];
+  const oldFiles=(S.replies[key]?.files)||[], now=new Date().toISOString();
   try{
-    await S.db.collection("replies").doc(key).set({projectId:p.id,site:code,text:d.text.trim(),files:d.files,updatedAt:new Date().toISOString(),...arcKeep(S.replies[key])});
+    await S.db.collection("replies").doc(key).set({projectId:p.id,site:code,text:d.text.trim(),files:d.files,answers:ck.answers,createdAt:S.replies[key]?.createdAt||S.replies[key]?.updatedAt||now,updatedAt:now,...arcKeep(S.replies[key])});
   }catch(e){ toastEl(e?.code==="permission-denied"?"沒有權限：只能回覆自己據點，且專案需在進行中":"送出失敗，請再試一次"); if(btn) btn.disabled=false; return false; }
   toastEl("已儲存"); delete S.draft[key];
   if(S.canEdit){ const keep=new Set(d.files.map(f=>f.id)); for(const f of oldFiles){ if(!keep.has(f.id)){ try{ await deleteStored(f); }catch(e){} } } }
@@ -784,7 +1111,7 @@ async function deleteReply(p,code){
 function canEditReply(p,code){ return S.canEdit || (code===S.site && p.status==="open" && inProj(p,siteByCode[code])); }
 function startEdit(pid,code){
   const key=replyKey(pid,code), r=S.replies[key];
-  S.draft[key]={text:r?.text||"",files:[...(r?.files||[])]};
+  S.draft[key]=mkDraft(r);
   S.focusSite=code; S.editSite=code;
 }
 
@@ -812,8 +1139,8 @@ function bindFilter(pid){
   });
 }
 /* 總覽格子裡的回覆摘要：最多兩行，超過以「…」截斷，點進去看全文 */
-function replyPreviewHTML(r){
-  const t=String(r.text||"").replace(/\s+/g," ").trim();
+function replyPreviewHTML(r,p){
+  const t=[projQs(p).map(q=>ansText(r,q)).filter(Boolean).join("・"), String(r.text||"").replace(/\s+/g," ").trim()].filter(Boolean).join("｜");
   if(t) return `<span class="rt" title="${esc(t)}">${esc(t)}</span>`;
   return `<span class="st">${r.files&&r.files.length?`（僅附件 ${r.files.length} 件）`:"已回覆"}</span>`;
 }
@@ -823,7 +1150,7 @@ function statusGridHTML(pid){
     const all=sec.list, done=all.filter(s=>isDone(pid,s.code)).length, list=all.filter(s=>passFilter(pid,s));
     if(!list.length) return "";
     return `<div class="group-h"><span>${sec.label}</span><span>${done}/${all.length}</span></div>
-    <div class="grid">${list.map(s=>{const r=S.replies[replyKey(pid,s.code)];const ed=!!p&&canEditReply(p,s.code);const fd=!r&&isDone(pid,s.code);return `<div class="cell ${r||fd?"ok":ed?"can":""}${S.focusSite===s.code&&S.view==="dash"?" focus":""}" ${r||ed?`data-site-open="${s.code}" data-pid="${pid}" role="button" tabindex="0"`:""}>${showCode(s)?`<span class="code">${s.code}</span>`:""}<span class="nm">${esc(s.name)}</span>${r?replyPreviewHTML(r):`<span class="st">${fd?"已放檔案":ed&&!S.canEdit?"未回覆・點此回覆":"未回覆"}</span>`}${shareCellHTML(p,s.code)}</div>`;}).join("")}</div>`;
+    <div class="grid">${list.map(s=>{const r=S.replies[replyKey(pid,s.code)];const ed=!!p&&canEditReply(p,s.code);const fd=!r&&isDone(pid,s.code);return `<div class="cell ${r||fd?"ok":ed?"can":""}${S.focusSite===s.code&&S.view==="dash"?" focus":""}" ${r||ed?`data-site-open="${s.code}" data-pid="${pid}" role="button" tabindex="0"`:""}>${showCode(s)?`<span class="code">${s.code}</span>`:""}<span class="nm">${esc(s.name)}</span>${r?replyPreviewHTML(r,p):`<span class="st">${fd?"已放檔案":ed&&!S.canEdit?"未回覆・點此回覆":"未回覆"}</span>`}${shareCellHTML(p,s.code)}</div>`;}).join("")}</div>`;
   }).join("");
 }
 
@@ -836,13 +1163,14 @@ function renderDash(){
 function canSeeFiles(code){ return true; }   // 各據點可互相檢視附件（Firestore 規則同步開放）
 function replyDetailHTML(p,s,r){
   return `<div class="row"><b>${esc(s.name)}</b><span class="meta grow">${showCode(s)?s.code+" · ":""}${fmtDate(r.updatedAt)}</span>${canEditReply(p,s.code)&&!(S.editSite===s.code)?`<button type="button" class="btn sm" data-edit-reply="${s.code}">編輯</button>`:""}</div>
-    <div class="body-text">${esc(r.text)||"<span class='meta'>（僅附件）</span>"}</div>
+    ${answersHTML(p,r)}<div class="body-text">${esc(r.text)||(projQs(p).length?"":"<span class='meta'>（僅附件）</span>")}</div>
     ${canSeeFiles(s.code)?`<div style="margin-top:6px">${replyAttachHTML(p,s.code,r)}</div>`:((r.files&&r.files.length?`<div class="meta">附件 ${r.files.length} 件（登入「管理」後可檢視）</div>`:"")+(isShare(p)&&p.shareScan&&shareRel(s.code)?`<div class="meta">共用資料夾：${esc(shareStatusText(p,s.code))}</div>`:""))}`;
 }
 function replyEditorHTML(p,s,r,d){
   const n=(r?.files||[]).length;
   return `<div class="form">
-    <div class="field"><label for="dText">回覆內容</label><textarea id="dText" placeholder="請填寫${esc(s.name)}的確認結果或說明">${esc(d.text)}</textarea></div>
+    ${qFieldsHTML(p,d,"dq_")}
+    <div class="field"><label for="dText">${projQs(p).length?"補充說明（可不填）":"回覆內容"}</label><textarea id="dText" placeholder="${projQs(p).length?"有需要補充的再填寫":`請填寫${esc(s.name)}的確認結果或說明`}">${esc(d.text)}</textarea></div>
     ${isShare(p)?shareFieldHTML(p,s.code,d,"dFileList"):`<div class="field"><label>附件（${FILE_KINDS_TEXT}）</label><div id="dFileList">${filesHTML(d.files,true)}</div>
       <div class="row"><input type="file" id="dFileInput" accept="${FILE_ACCEPT}" multiple hidden><button type="button" class="btn sm" id="dAddFile">＋ 加入檔案</button><span class="meta" id="dUpMsg"></span></div></div>`}
     <div class="row"><button type="button" class="btn primary grow" id="dSave">${r?"儲存修改":"送出回覆"}</button><button type="button" class="btn" id="dCancel">取消</button></div>
@@ -859,7 +1187,7 @@ function renderDashProject(){
   const replies = (listOnly?[]:projSites(p).map(s=>({s,r:S.replies[replyKey(p.id,s.code)]})).filter(x=>x.r)).sort((a,b)=>(b.r.updatedAt||"").localeCompare(a.r.updatedAt||""));
   const fs=S.focusSite?siteByCode[S.focusSite]:null, fr=fs?S.replies[replyKey(p.id,fs.code)]:null;
   const editing=!!fs && S.editSite===fs.code && canEditReply(p,fs.code), ekey=fs?replyKey(p.id,fs.code):null;
-  const d=editing?(S.draft[ekey]||(S.draft[ekey]={text:fr?.text||"",files:[...(fr?.files||[])]})):null;
+  const d=editing?(S.draft[ekey]||(S.draft[ekey]=mkDraft(fr))):null;
   const z=S.zipping;
   app.innerHTML=`
     <button type="button" class="back" id="back">‹ 返回儀表板</button>
@@ -867,9 +1195,10 @@ function renderDashProject(){
       <div class="row"><div class="grow title" style="font-size:18px">${esc(p.title)}</div>${p.status==="closed"?`<span class="pill closed">已結案</span>`:""}</div>
       <div class="meta" style="margin-top:4px">${p.deadline?`期限 <span class="${isOverdue(p)?"overdue":""}">${esc(p.deadline)}</span> · `:""}對象：${esc(groupsText(p))} · 已回覆 ${done}/${total}${isShare(p)&&p.shareScan?` · 已放檔 ${shareFileCount(p)}/${shareSites(p).length}`:""}</div>
       <div class="bar" style="margin-top:8px"><i style="width:${total?Math.round(done/total*100):0}%"></i></div>
-      ${S.canEdit?`<div class="row" style="margin-top:10px"><button type="button" class="btn sm" id="zipBtn" ${z?"disabled":""}>${z?`打包中 ${z.done}/${z.total}…`:"打包下載全部內容（ZIP）"}</button><span class="meta">公告、附件、各據點回覆與回覆總表</span></div>`:""}
+      ${S.canEdit?`<div class="row" style="margin-top:10px"><button type="button" class="btn sm" id="zipBtn" ${z?"disabled":""}>${z?`打包中 ${z.done}/${z.total}…`:"打包下載全部內容（ZIP）"}</button><span class="meta">公告、附件、各據點回覆與回覆總表</span></div>${projQs(p).length?"":`<div class="row" style="margin-top:8px"><button type="button" class="btn sm" id="xlsProj">下載回覆總表（Excel）</button></div>`}`:""}
     </div>
     <div class="card"><div class="section-h">各據點回覆狀況</div><div class="meta" style="margin-top:2px">${S.canEdit?"點據點可查看內容；按「編輯」可直接修改文字與附件":"點已回覆的據點可查看內容；點本據點可直接回覆或編輯"}</div>${filterBarHTML(p.id)}${statusGridHTML(p.id)||`<div class="meta" style="margin-top:8px">沒有符合的據點</div>`}</div>
+    ${qStatsCardHTML(p)}
     ${p.archive&&S.canEdit?`<div class="card"><div class="section-h">結案資料位置</div><div class="meta" style="margin-top:4px">${fmtDate(p.archive.at)} 結案，已存入 ${p.archive.files||0} 個附件。各據點的回覆在各據點資料夾的「${esc(p.archive.folder)}」；公告與回覆總表在：</div><div class="pathbox" style="margin-top:6px">${esc(p.archive.path)}</div><div class="row" style="margin-top:6px"><button type="button" class="btn sm" data-copy-path="${esc(p.archive.path)}">複製路徑</button></div></div>`:""}
     ${isShare(p)?shareScanCardHTML(p):""}
     ${fs&&(fr||editing)?`<div class="card" id="focusCard"><div class="row"><div class="grow section-h">${esc(fs.name)} 的回覆${editing?(fr?"・編輯中":"・新增回覆"):""}</div><button type="button" class="btn sm" id="focusClose">關閉</button></div><div style="margin-top:8px">${editing?replyEditorHTML(p,fs,fr,d):replyDetailHTML(p,fs,fr)}</div></div>`:""}
@@ -881,6 +1210,7 @@ function renderDashProject(){
   app.querySelectorAll("[data-edit-reply]").forEach(b=>b.addEventListener("click",ev=>{ ev.stopPropagation(); startEdit(p.id,b.dataset.editReply); render(); document.getElementById("focusCard")?.scrollIntoView({behavior:"smooth",block:"start"}); }));
   if(editing){
     const ta=document.getElementById("dText"); ta.addEventListener("input",()=>{d.text=ta.value;});
+    bindQFields(p,d);
     const fi=document.getElementById("dFileInput");
     if(fi){ document.getElementById("dAddFile").addEventListener("click",()=>fi.click());
       fi.addEventListener("change",()=>handleFiles(fi.files,d,ekey,"dFileList","dUpMsg","dAddFile")); }
@@ -893,6 +1223,7 @@ function renderDashProject(){
   }
   bindFilter(p.id); bindShareScan(p);
   document.getElementById("zipBtn")?.addEventListener("click",()=>downloadProjectZip(p));
+  document.getElementById("xlsProj")?.addEventListener("click",()=>downloadProjectXlsx(p));
 }
 
 /* ---------- 打包下載 ---------- */
@@ -914,14 +1245,15 @@ async function downloadProjectZip(p){
     if(p.files&&p.files.length) await addFiles(root.folder("公告附件"),p.files);
     if(p.bodyHtml){ try{ root.file("公告（含表格與照片）.html",await richExportBlob(p)); }catch(e){} }
     const sh=isShare(p), shCols = s => sh ? [shareRel(s.code)?shareStatusText(p,s.code):"", sharePath(p,s.code)] : [];
-    const rows=[["據點代碼","據點","類別","狀態","回覆時間","回覆內容","附件數",...(sh?["共用資料夾狀況"+(p.shareScan?`（${new Date(p.shareScan.at).toLocaleString("zh-TW")} 掃描）`:""),"共用資料夾路徑"]:[])]];
+    const qs=projQs(p);
+    const rows=[["據點代碼","據點","類別","狀態","回覆時間",...qs.map(qTitle),"回覆內容","附件數",...(sh?["共用資料夾狀況"+(p.shareScan?`（${new Date(p.shareScan.at).toLocaleString("zh-TW")} 掃描）`:""),"共用資料夾路徑"]:[])]];
     const rf=root.folder("各據點回覆");
     for(const s of SITES.filter(s=>inProj(p,s)||S.replies[replyKey(p.id,s.code)])){   // 專案對象，加上對象外但已有回覆的據點
       const r=S.replies[replyKey(p.id,s.code)];
-      if(!r){ rows.push([s.code,s.name,s.group,isDone(p.id,s.code)?"已回覆（僅放檔案）":"未回覆","","",0,...shCols(s)]); continue; }
-      rows.push([s.code,s.name,s.group,"已回覆",r.updatedAt?new Date(r.updatedAt).toLocaleString("zh-TW"):"",r.text||"",(r.files||[]).length,...shCols(s)]);
+      if(!r){ rows.push([s.code,s.name,s.group,isDone(p.id,s.code)?"已回覆（僅放檔案）":"未回覆","",...qs.map(()=>""),"",0,...shCols(s)]); continue; }
+      rows.push([s.code,s.name,s.group,"已回覆",r.updatedAt?new Date(r.updatedAt).toLocaleString("zh-TW"):"",...qs.map(q=>ansCell(r,q)),r.text||"",(r.files||[]).length,...shCols(s)]);
       const sf=rf.folder(safeName(`${s.code}_${s.name}`));
-      sf.file("回覆內容.txt",`據點：${s.name}（${s.code}）\n回覆時間：${r.updatedAt?new Date(r.updatedAt).toLocaleString("zh-TW"):""}\n\n${r.text||"（僅附件）"}\n`);
+      sf.file("回覆內容.txt",`據點：${s.name}（${s.code}）\n回覆時間：${r.updatedAt?new Date(r.updatedAt).toLocaleString("zh-TW"):""}\n\n${qs.length?ansLines(p,r)+"\n\n":""}${r.text||(qs.length?"":"（僅附件）")}\n`);
       if(r.files&&r.files.length) await addFiles(sf,r.files);
     }
     const csv="\ufeff"+rows.map(r=>r.map(v=>`"${String(v??"").replace(/"/g,'""')}"`).join(",")).join("\r\n");
@@ -1212,6 +1544,7 @@ function renderAdmin(){
       <div class="row">${GROUP_KEYS.map(g=>`<label class="opt" style="min-width:140px"><input type="checkbox" name="pGroup" value="${g.k}" ${projGroups(e).includes(g.k)?"checked":""}>${g.label}（${SITES.filter(s=>gkOf(s)===g.k).length} 個）</label>`).join("")}</div>
       <div class="meta" id="pGroupNote"></div>
     </div>
+    ${qEditorHTML(e)}
     <div class="field"><label>據點繳交檔案的存放位置</label>
       <div class="row">
         <label class="opt"><input type="radio" name="pStorage" value="cloud" ${e?.storage==="share"?"":"checked"}>雲端（在網站上傳，手機可用）</label>
@@ -1242,7 +1575,7 @@ function renderAdmin(){
   const reqHTML=reqInner();
   app.innerHTML = `<div id="reqBox" ${reqHTML?"":"hidden"}>${reqHTML}</div>` + form + `<div class="card" id="shareBox">${shareCfgInner()}</div>` + `<div class="card" id="rmBox">${rmInner()}</div>` + `<div class="card" id="acctBox">${acctInner()}</div>` + `<div class="card" id="storageBox">${storageInner()}</div>` + `<div class="section-h">所有專案</div>` + (list||`<div class="card empty">尚無專案</div>`);
   bindStorage(); bindAcct(); bindShareCfg(); bindRm(); bindArc(); bindReq();
-  const d = S.editingProject || (S.editingProject={files:[]}); d.files=d.files||[]; d.groups=projGroups(d);
+  const d = S.editingProject || (S.editingProject={files:[]}); d.files=d.files||[]; d.groups=projGroups(d); d.questions=d.questions||[];
   const exEl=document.getElementById("pFolderEx"), fEl=document.getElementById("pFolder");
   const showEx=()=>{ if(!exEl) return; const ex=SITES.find(s=>inProj(d,s)&&shareRel(s.code))||siteByCode.SD0;
     exEl.previousElementSibling.textContent=`各據點會看到自己的路徑，例如${ex.name}${ex.group==="服務站"?"站":""}：`;
@@ -1266,7 +1599,7 @@ function renderAdmin(){
   fi.addEventListener("change",()=>handleFiles(fi.files,d,null,"pFileList","pUpMsg","pAddFile"));
   bindRemove(d,"pFileList");
   ["pTitle","pDeadline"].forEach(id=>document.getElementById(id).addEventListener("input",ev=>{ d[{pTitle:"title",pDeadline:"deadline"}[id]]=ev.target.value; }));
-  bindRichEditor(d);
+  bindRichEditor(d); bindQEd(d);
   document.getElementById("pSave").addEventListener("click",async()=>{
     if(S.uploading){toastEl("檔案還在上傳中");return;}
     const title=document.getElementById("pTitle").value.trim(), deadline=document.getElementById("pDeadline").value;
@@ -1282,6 +1615,8 @@ function renderAdmin(){
     const shareFolder = storage==="share" ? (safeFolder(document.getElementById("pFolder")?.value)||safeFolder(title)) : (d.shareFolder||"");
     if(storage==="share" && !shareFolder){toastEl("請輸入專案資料夾名稱");return;}
     const groups=projGroups(d);
+    const cq=cleanQuestions(d.questions); if(cq.err){toastEl(cq.err);return;}
+    const questions=cq.questions;
     const btn=document.getElementById("pSave"); btn.disabled=true;
     /* 共用資料夾專案：發布（或改成共用資料夾、改了資料夾名稱、加了單位）時，順便替各據點建立專案資料夾。
        先在按下按鈕的當下取得資料夾權限，再存檔。手機或沒授權時照常發布，之後可到儀表板補建。 */
@@ -1295,8 +1630,8 @@ function renderAdmin(){
     const done = d.id?"已儲存":"已發布";
     let pid=d.id;
     try{
-      if(d.id) await S.db.collection("projects").doc(d.id).update({title,body,bodyHtml,bodyFiles,deadline,files:d.files,storage,shareFolder,groups});
-      else pid=(await S.db.collection("projects").add({title,body,bodyHtml,bodyFiles,deadline,files:d.files,storage,shareFolder,groups,status:"open",createdAt:new Date().toISOString()})).id;
+      if(d.id) await S.db.collection("projects").doc(d.id).update({title,body,bodyHtml,bodyFiles,deadline,files:d.files,storage,shareFolder,groups,questions});
+      else pid=(await S.db.collection("projects").add({title,body,bodyHtml,bodyFiles,deadline,files:d.files,storage,shareFolder,groups,questions,status:"open",createdAt:new Date().toISOString()})).id;
       S.editingProject=null; render();
       bodyDrop.forEach(f=>{ deleteStored(f).catch(()=>{}); });   // 從公告內容拿掉的照片，順便刪掉
     }catch(e){ toastEl("儲存失敗，請再試一次"); btn.disabled=false; return; }
@@ -1307,7 +1642,7 @@ function renderAdmin(){
     await scanShare(pid,{create:true});
   });
   document.getElementById("pCancel")?.addEventListener("click",()=>{S.editingProject=null;render();});
-  app.querySelectorAll("[data-edit]").forEach(b=>b.addEventListener("click",()=>{ const p=S.projects.find(x=>x.id===b.dataset.edit); S.editingProject={id:p.id,title:p.title,body:p.body,bodyHtml:p.bodyHtml||"",bodyFiles:[...(p.bodyFiles||[])],deadline:p.deadline||"",files:[...(p.files||[])],storage:p.storage||"cloud",shareFolder:p.shareFolder||"",folderTouched:!!p.shareFolder,groups:projGroups(p)}; render(); window.scrollTo({top:0}); }));
+  app.querySelectorAll("[data-edit]").forEach(b=>b.addEventListener("click",()=>{ const p=S.projects.find(x=>x.id===b.dataset.edit); S.editingProject={id:p.id,title:p.title,body:p.body,bodyHtml:p.bodyHtml||"",bodyFiles:[...(p.bodyFiles||[])],deadline:p.deadline||"",files:[...(p.files||[])],storage:p.storage||"cloud",shareFolder:p.shareFolder||"",folderTouched:!!p.shareFolder,groups:projGroups(p),questions:projQs(p).map(q=>({...q}))}; render(); window.scrollTo({top:0}); }));
   app.querySelectorAll("[data-arc]").forEach(b=>b.addEventListener("click",()=>{ const p=S.projects.find(x=>x.id===b.dataset.arc); if(p) arcOpen(p); }));
   app.querySelectorAll("[data-toggle]").forEach(b=>b.addEventListener("click",async()=>{ const p=S.projects.find(x=>x.id===b.dataset.toggle);
     if(p.status!=="closed" && canArchive(p)){ arcOpen(p); return; }   // 結案＝先把資料存到共用資料夾
@@ -1422,10 +1757,11 @@ async function archiveProject(pid){
   const copyFiles=async(dir,files)=>{ const ok=[],keep=[],names=[]; for(const f of files){ try{ const {parts}=await fileBytes(f.id); names.push(await fsPutUnique(dir,fsName(f.name),new Blob(parts))); ok.push(f); }catch(e){ keep.push(f); } tick(); } return {ok,keep,names}; };
   const drop=async list=>{ for(const f of list){ moved++; freed+=f.size||0; try{ await deleteStored(f); }catch(e){} } };   // 刪不掉的會變成無主檔案，「儲存空間」可清理
   const sh=isShare(p);
-  const rows=[["據點代碼","據點","類別","狀態","回覆時間","回覆內容","附件數","存放位置"]];
+  const qs=projQs(p);
+  const rows=[["據點代碼","據點","類別","狀態","回覆時間",...qs.map(qTitle),"回覆內容","附件數","存放位置"]];
   for(const s of SITES.filter(s=>inProj(p,s)||S.replies[replyKey(pid,s.code)])){   // 專案對象，加上對象外但已有回覆的據點
     const key=replyKey(pid,s.code), r=S.replies[key];
-    if(!r){ const fd=isDone(pid,s.code); rows.push([s.code,s.name,s.group,fd?"已回覆（僅放檔案）":"未回覆","","",0,fd?sharePath(p,s.code):""]); continue; }
+    if(!r){ const fd=isDone(pid,s.code); rows.push([s.code,s.name,s.group,fd?"已回覆（僅放檔案）":"未回覆","",...qs.map(()=>""),"",0,fd?sharePath(p,s.code):""]); continue; }
     const files=r.files||[], prev=r.archivedNames||[];
     let dir=null, path="";
     if(dirs[s.code]){ try{ dir=await dirs[s.code].getDirectoryHandle(folder,{create:true}); path=`${shareRoot()}\\${shareRel(s.code)}\\${folder}`; }catch(e){} }
@@ -1435,7 +1771,7 @@ async function archiveProject(pid){
     if(dir){
       res=await copyFiles(dir,files);
       const names=[...prev,...res.names];
-      try{ await fsPut(dir,`${fsName(s.name)}_回覆內容.txt`,txtBlob(`專案：${p.title}\n據點：${s.name}（${s.code}）\n回覆時間：${when(r.updatedAt)}\n\n${r.text||"（僅附件）"}\n${names.length?`\n附件（${names.length} 個）：\n${names.map(n=>"・"+n).join("\n")}\n`:""}`)); okText=true; }
+      try{ await fsPut(dir,`${fsName(s.name)}_回覆內容.txt`,txtBlob(`專案：${p.title}\n據點：${s.name}（${s.code}）\n回覆時間：${when(r.updatedAt)}\n\n${qs.length?ansLines(p,r)+"\n\n":""}${r.text||(qs.length?"":"（僅附件）")}\n${names.length?`\n附件（${names.length} 個）：\n${names.map(n=>"・"+n).join("\n")}\n`:""}`)); okText=true; }
       catch(e){ res={ok:[],keep:files,names:[]}; }
       if(okText){
         try{ await S.db.collection("replies").doc(key).update({files:res.keep,archivedAt:now,archivedTo:path,archivedNames:names}); saved++; await drop(res.ok); }
@@ -1443,7 +1779,7 @@ async function archiveProject(pid){
       }
     } else files.forEach(tick);
     left+=res.keep.length; if(!okText || res.keep.length) failSites.push(s.name);
-    rows.push([s.code,s.name,s.group,"已回覆",when(r.updatedAt),r.text||"",prev.length+files.length,okText?path:"（沒有存成功）"]);
+    rows.push([s.code,s.name,s.group,"已回覆",when(r.updatedAt),...qs.map(q=>ansCell(r,q)),r.text||"",prev.length+files.length,okText?path:"（沒有存成功）"]);
     tick();
   }
   /* 公告、公告附件、回覆總表 */
