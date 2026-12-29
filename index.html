@@ -70,6 +70,9 @@ textarea{min-height:110px;resize:vertical}
 .cell.ok:active,.cell.focus{outline:2px solid var(--accent);outline-offset:-2px}
 .cell .code{font-family:var(--mono);font-size:11px;color:var(--muted)}
 .cell .nm{font-weight:500;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.cell .station-head{display:flex;align-items:baseline;justify-content:space-between;gap:3px}
+.cell .contact{font-size:12px;line-height:1.45;color:var(--accent);padding-bottom:3px;border-bottom:1px solid var(--line);margin-bottom:2px}
+.cell .contact b{font-weight:500;font-variant-numeric:tabular-nums}
 .cell .st{font-size:11px;color:var(--muted)}
 .cell.ok .st{color:var(--ok)}
 .cell .rt{font-size:12px;color:var(--fg);line-height:1.4;display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;line-clamp:2;overflow:hidden;word-break:break-word}
@@ -97,6 +100,14 @@ textarea{min-height:110px;resize:vertical}
 .reply-list{display:flex;flex-direction:column;gap:8px}
 .reply-item{border-top:1px solid var(--line);padding-top:10px}
 .pathbox{font-family:var(--mono);font-size:13px;line-height:1.5;background:var(--bg);border:1px solid var(--line);border-radius:8px;padding:8px 10px;overflow-wrap:anywhere;word-break:break-all;user-select:all}
+.cell .photo-note{font-size:11px;color:var(--muted);margin-top:auto;padding-top:3px}
+.cell .photo-note.missing{font-weight:500;color:var(--warn)}
+.cell .photos{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:3px}
+.photos button{position:relative;overflow:hidden;background:var(--surface);border:0;border-radius:4px;padding:0;height:42px;cursor:zoom-in;font-size:11px;color:var(--accent)}
+.photos button:only-child{grid-column:1/-1;height:64px}
+.photos button:hover,.photos button:focus-visible{outline:2px solid var(--accent)}
+.photos img{display:block;width:100%;height:100%;object-fit:contain}
+.photos .more{position:absolute;right:0;bottom:0;background:#000b;color:white;border-radius:4px 0 0;padding:1px 4px}
 .cell .fl{font-size:11px;color:var(--muted)}
 .field label.opt{display:flex;align-items:center;gap:8px;flex:1;min-width:220px;min-height:44px;border:1px solid var(--line);border-radius:8px;padding:8px 12px;font-size:15px;font-weight:400;color:var(--fg);cursor:pointer}
 .field label.opt input{flex:none;width:18px;height:18px;margin:0}
@@ -163,6 +174,9 @@ code{font-family:var(--mono);font-size:13px;background:var(--bg);padding:1px 5px
 <script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-auth-compat.js"></script>
 <script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-firestore-compat.js"></script>
 
+<script>
+if(location.protocol==="file:") document.write('<script src="./存/站長名冊.js"><\/script>');
+</script>
 <script>
 /* =====================================================================
    ★ 設定區 ★
@@ -248,6 +262,7 @@ const forMe = p => (S.canEdit && !S.site) || inProj(p, siteByCode[S.site]);
    選共用資料夾時，各據點看到的路徑＝ 根目錄 \ 據點資料夾 \ 專案資料夾。
    根目錄與各據點資料夾可在「管理 → 共用資料夾位置」修改（存成 projects/_share_config 這筆設定）；
    下面是還沒修改前的預設值。 */
+const STATION_CFG_ID = "_station_contacts";
 const SHARE_CFG_ID = "_share_config";
 const SHARE_DEFAULT_ROOT = "\\\\10.90.118.182\\pstw 118.182\\9.全社共通\\RC2_總務環安\\外勤單位回拍資料";
 const SHARE_DIV = {SC:"北處",SD:"中處",SE:"南處"};
@@ -309,7 +324,7 @@ const S = {
   canEdit:false, fileCache:{},
   projects:[], replies:{}, loaded:false, loadErr:null,
   draft:{}, uploading:false, editingProject:null, acct:null,
-  shareCfg:null, shareDraft:null, rm:null, arc:null, archiving:null, scan:null, autoScan:null, rootHandle:null,
+  stationContacts:null,shareCfg:null, shareDraft:null, rm:null, arc:null, archiving:null, scan:null, autoScan:null, rootHandle:null,
   store:null, clearing:null, orphanJob:null, orphConfirm:false, focusSite:null, editSite:null, zipping:null, filter:"all",
   statRange:"open", statSort:"site", statSite:null, xlsBusy:false,
   accounts:null, alias:"", resetReqs:[], pwReset:null, acctErr:null, rsSite:"", loginView:null, forgotSite:""
@@ -978,6 +993,7 @@ app.addEventListener("click",async ev=>{
 });
 /* 點儀表板上已回覆的據點 → 顯示該站回覆明細 */
 app.addEventListener("click",ev=>{
+  if(ev.target.closest("[data-open]")) return;
   const c=ev.target.closest("[data-site-open]"); if(!c) return;
   const pid=c.dataset.pid, code=c.dataset.siteOpen, p=S.projects.find(x=>x.id===pid);
   S.view="dash"; S.projectId=pid; S.focusSite=code; S.editSite=null; try{location.hash="dash";}catch(e){}
@@ -1130,8 +1146,30 @@ function startEdit(pid,code){
 }
 
 const noFileSites = p => shareSites(p).filter(s=>!hasShareFile(p,s.code));
+function replyPhotos(r){
+  return (r?.files||[]).filter(f=>fileKind(f.name,f.type)?.mime.startsWith("image/"));
+}
+function missingPhoto(r){
+  return !!r && !r.archivedTo && !r.filesClearedAt && !replyPhotos(r).length;
+}
+function photoPreviewHTML(r,p){
+  if(!r || S.view!=="dash") return "";
+  const photos=replyPhotos(r);
+  if(!photos.length){
+    if(r.archivedTo || r.filesClearedAt) return `<span class="photo-note">${r.archivedTo?"附件已封存":"附件已清除"}</span>`;
+    return isShare(p)?"":'<span class="photo-note missing">無照片</span>';
+  }
+  const tiles=photos.slice(0,4).map((f,i)=>{
+    const thumb=/^data:image\/(jpeg|png|webp|gif);base64,/i.test(f.thumb||"")
+      ? `<img loading="lazy" decoding="async" src="${esc(f.thumb)}" alt="">` : "看圖";
+    const extra=i===3 && photos.length>4 ? `<span class="more">+${photos.length-4}</span>` : "";
+    return `<button type="button" data-open="${esc(f.id)}" data-name="${esc(f.name)}" data-type="${esc(fileKind(f.name,f.type).mime)}" aria-label="開啟第 ${i+1} 張照片" title="開啟原圖・${esc(f.name)}">${thumb}${extra}</button>`;
+  }).join("");
+  return `<span class="photo-note">照片 ${photos.length} 張</span><div class="photos">${tiles}</div>`;
+}
 function passFilter(pid,s){
   if(S.view!=="dash" || S.filter==="all") return true;
+  if(S.filter==="noPhoto") return missingPhoto(S.replies[replyKey(pid,s.code)]);
   if(S.filter==="nofile"){ const p=S.projects.find(x=>x.id===pid); return !!shareRel(s.code) && !hasShareFile(p,s.code); }
   const r=isDone(pid,s.code); return S.filter==="pending"?!r:r;
 }
@@ -1139,9 +1177,10 @@ function filterBarHTML(pid){
   const p=S.projects.find(x=>x.id===pid), sh=isShare(p);
   const total=projTotal(p), pending=projSites(p).filter(s=>!isDone(pid,s.code)).length;
   const btn=(k,t)=>`<button type="button" class="btn sm" data-filter="${k}" aria-pressed="${S.filter===k}" style="${S.filter===k?"background:var(--accent);color:var(--accent-fg);border-color:var(--accent)":""}">${t}</button>`;
+  const noPhoto = sh ? null : projSites(p).filter(s=>missingPhoto(S.replies[replyKey(pid,s.code)])).length;
   const nofile = sh&&p.shareScan ? noFileSites(p).length : null;
   const canCopy = (S.filter==="pending"&&pending) || (S.filter==="nofile"&&nofile);
-  return `<div class="row" style="margin-top:8px">${btn("all","全部")}${btn("pending",`${sh?"尚未回覆":"尚未繳交"} ${pending}`)}${btn("done",`${sh?"已回覆":"已繳交"} ${total-pending}`)}${nofile!=null?btn("nofile",`尚未放檔案 ${nofile}`):""}${canCopy?`<button type="button" class="btn sm" id="copyPending">複製${S.filter==="nofile"?"未放檔案":sh?"未回覆":"未繳交"}名單</button>`:""}</div>`;
+  return `<div class="row" style="margin-top:8px">${btn("all","全部")}${btn("pending",`${sh?"尚未回覆":"尚未繳交"} ${pending}`)}${btn("done",`${sh?"已回覆":"已繳交"} ${total-pending}`)}${noPhoto!=null?btn("noPhoto",`已回覆無照片 ${noPhoto}`):""}${nofile!=null?btn("nofile",`尚未放檔案 ${nofile}`):""}${canCopy?`<button type="button" class="btn sm" id="copyPending">複製${S.filter==="nofile"?"未放檔案":sh?"未回覆":"未繳交"}名單</button>`:""}</div>`;
 }
 function bindFilter(pid){
   app.querySelectorAll("[data-filter]").forEach(b=>b.addEventListener("click",()=>{ S.filter=b.dataset.filter; render(); }));
@@ -1158,13 +1197,22 @@ function replyPreviewHTML(r,p){
   if(t) return `<span class="rt" title="${esc(t)}">${esc(t)}</span>`;
   return `<span class="st">${r.files&&r.files.length?`（僅附件 ${r.files.length} 件）`:"已回覆"}</span>`;
 }
+function stationHeading(s){
+  const name=`<span class="nm">${esc(s.name)}</span>`;
+  if(!showCode(s)) return name;
+  const person=(S.stationContacts||window.stationDirectory)?.[s.code];
+  const head=`<span class="station-head">${name}<span class="code">${s.code}</span></span>`;
+  if(!person) return head;
+  const label=person.desk?"站長席":"分機";
+  return head+`<span class="contact">站長 ${esc(person.name)}<br>${label} <b>${esc(person.ext)}</b></span>`;
+}
 function statusGridHTML(pid){
   const p=S.projects.find(x=>x.id===pid);
   return projSections(p).map(sec=>{
     const all=sec.list, done=all.filter(s=>isDone(pid,s.code)).length, list=all.filter(s=>passFilter(pid,s));
     if(!list.length) return "";
     return `<div class="group-h"><span>${sec.label}</span><span>${done}/${all.length}</span></div>
-    <div class="grid">${list.map(s=>{const r=S.replies[replyKey(pid,s.code)];const ed=!!p&&canEditReply(p,s.code);const fd=!r&&isDone(pid,s.code);return `<div class="cell ${r||fd?"ok":ed?"can":""}${S.focusSite===s.code&&S.view==="dash"?" focus":""}" ${r||ed?`data-site-open="${s.code}" data-pid="${pid}" role="button" tabindex="0"`:""}>${showCode(s)?`<span class="code">${s.code}</span>`:""}<span class="nm">${esc(s.name)}</span>${r?replyPreviewHTML(r,p):`<span class="st">${fd?"已放檔案":ed&&!S.canEdit?"未回覆・點此回覆":"未回覆"}</span>`}${shareCellHTML(p,s.code)}</div>`;}).join("")}</div>`;
+    <div class="grid">${list.map(s=>{const r=S.replies[replyKey(pid,s.code)];const ed=!!p&&canEditReply(p,s.code);const fd=!r&&isDone(pid,s.code);return `<div class="cell ${r||fd?"ok":ed?"can":""}${S.focusSite===s.code&&S.view==="dash"?" focus":""}" ${r||ed?`data-site-open="${s.code}" data-pid="${pid}" role="button" tabindex="0"`:""}>${stationHeading(s)}${r?replyPreviewHTML(r,p):`<span class="st">${fd?"已放檔案":ed&&!S.canEdit?"未回覆・點此回覆":"未回覆"}</span>`}${photoPreviewHTML(r,p)}${shareCellHTML(p,s.code)}</div>`;}).join("")}</div>`;
   }).join("");
 }
 
@@ -1211,7 +1259,7 @@ function renderDashProject(){
       <div class="bar" style="margin-top:8px"><i style="width:${total?Math.round(done/total*100):0}%"></i></div>
       ${S.canEdit?`<div class="row" style="margin-top:10px"><button type="button" class="btn sm" id="zipBtn" ${z?"disabled":""}>${z?`打包中 ${z.done}/${z.total}…`:"打包下載全部內容（ZIP）"}</button><span class="meta">公告、附件、各據點回覆與回覆總表</span></div>${projQs(p).length?"":`<div class="row" style="margin-top:8px"><button type="button" class="btn sm" id="xlsProj">下載回覆總表（Excel）</button></div>`}`:""}
     </div>
-    <div class="card"><div class="section-h">各據點回覆狀況</div><div class="meta" style="margin-top:2px">${S.canEdit?"點據點可查看內容；按「編輯」可直接修改文字與附件":"點已回覆的據點可查看內容；點本據點可直接回覆或編輯"}</div>${filterBarHTML(p.id)}${statusGridHTML(p.id)||`<div class="meta" style="margin-top:8px">沒有符合的據點</div>`}</div>
+    <div class="card"><div class="section-h">各據點回覆狀況</div><div class="meta" style="margin-top:2px">點縮圖看原圖，點格子看全部附件。${isShare(p)?"縮圖僅含網站附件。":""}${S.canEdit?"按「編輯」可修改文字與附件。":"點本據點可回覆或編輯。"}</div>${filterBarHTML(p.id)}${statusGridHTML(p.id)||`<div class="meta" style="margin-top:8px">沒有符合的據點</div>`}</div>
     ${qStatsCardHTML(p)}
     ${p.archive&&S.canEdit?`<div class="card"><div class="section-h">結案資料位置</div><div class="meta" style="margin-top:4px">${fmtDate(p.archive.at)} 結案，已存入 ${p.archive.files||0} 個附件。各據點的回覆在各據點資料夾的「${esc(p.archive.folder)}」；公告與回覆總表在：</div><div class="pathbox" style="margin-top:6px">${esc(p.archive.path)}</div><div class="row" style="margin-top:6px"><button type="button" class="btn sm" data-copy-path="${esc(p.archive.path)}">複製路徑</button></div></div>`:""}
     ${isShare(p)?shareScanCardHTML(p):""}
@@ -1543,6 +1591,34 @@ async function richExportBlob(p){
 }
 
 /* ---------- 管理 ---------- */
+function stationAdminHTML(){
+  return `<div class="card"><div class="section-h">服務站站長名冊</div>
+    <div class="meta">${S.stationContacts?"已匯入 "+Object.keys(S.stationContacts).length+" 站":"尚未匯入"}。請選擇「存」資料夾中的「站長名冊.js」。匯入後，所有已登入的據點都能查看站長和分機。</div>
+    <input type="file" id="stationFile" accept=".js" aria-label="匯入站長名冊"></div>`;
+}
+async function importStations(event){
+  const input=event.target, file=input.files[0];
+  if(!S.canEdit||!file) return;
+  input.disabled=true;
+  try{
+    // 僅解析 JSON，不執行選取的檔案。
+    const data=JSON.parse((await file.text()).replace(/^window[.]stationDirectory = /,""));
+    const contacts={};
+    for(const {code} of SITES.filter(showCode)){
+      const entry=data?.[code];
+      if(typeof entry?.name!=="string"||!entry.name.trim()||entry.name.length>20||
+         typeof entry.ext!=="string"||!/^\d{4}$/.test(entry.ext)||typeof entry.desk!=="boolean")
+        throw Error(code+" 站長資料不完整");
+      contacts[code]={name:entry.name.trim(),ext:entry.ext,desk:entry.desk};
+    }
+    if(!confirm(`確定更新 ${Object.keys(contacts).length} 站的站長姓名與分機？所有登入帳號都能查看。`)) return;
+    await S.db.collection("projects").doc(STATION_CFG_ID).set({
+      kind:"config",title:"（系統設定）站長名冊",body:"",status:"closed",files:[],contacts
+    });
+    toastEl("站長名冊已更新");
+  }catch(e){ toastEl("匯入失敗，"+e.message); }
+  finally{ input.value=""; input.disabled=false; }
+}
 function renderAdmin(){
   const e=S.editingProject;
   const form = `<div class="card form">
@@ -1587,7 +1663,8 @@ function renderAdmin(){
     <div id="confirm-${p.id}" hidden class="notice" style="margin-top:8px">確定要刪除此專案、所有回覆及附件？ <button type="button" class="btn sm danger" data-del-yes="${p.id}">確定刪除</button></div></div>`;
   }).join("");
   const reqHTML=reqInner();
-  app.innerHTML = `<div id="reqBox" ${reqHTML?"":"hidden"}>${reqHTML}</div>` + form + `<div class="card" id="shareBox">${shareCfgInner()}</div>` + `<div class="card" id="rmBox">${rmInner()}</div>` + `<div class="card" id="acctBox">${acctInner()}</div>` + `<div class="card" id="storageBox">${storageInner()}</div>` + `<div class="section-h">所有專案</div>` + (list||`<div class="card empty">尚無專案</div>`);
+  app.innerHTML = `<div id="reqBox" ${reqHTML?"":"hidden"}>${reqHTML}</div>` + form + stationAdminHTML() + `<div class="card" id="shareBox">${shareCfgInner()}</div>` + `<div class="card" id="rmBox">${rmInner()}</div>` + `<div class="card" id="acctBox">${acctInner()}</div>` + `<div class="card" id="storageBox">${storageInner()}</div>` + `<div class="section-h">所有專案</div>` + (list||`<div class="card empty">尚無專案</div>`);
+  document.getElementById("stationFile").addEventListener("change",importStations);
   bindStorage(); bindAcct(); bindShareCfg(); bindRm(); bindArc(); bindReq();
   const d = S.editingProject || (S.editingProject={files:[]}); d.files=d.files||[]; d.groups=projGroups(d); d.questions=d.questions||[];
   const exEl=document.getElementById("pFolderEx"), fEl=document.getElementById("pFolder");
@@ -2347,7 +2424,7 @@ render();
   S.auth.onAuthStateChanged(user=>{
     S.unsub.forEach(f=>{try{f();}catch(e){}}); S.unsub=[];
     setAutoScan(null,false);
-    Object.assign(S,{shareCfg:null,shareDraft:null,rm:null,scan:null,projects:[],replies:{},loaded:false,loadErr:null,draft:{},editingProject:null,store:null,acct:null,projectId:null,focusSite:null,editSite:null,filter:"all",accounts:null,resetReqs:[],pwReset:null,acctErr:null,rsSite:""});
+    Object.assign(S,{stationContacts:null,shareCfg:null,shareDraft:null,rm:null,scan:null,projects:[],replies:{},loaded:false,loadErr:null,draft:{},editingProject:null,store:null,acct:null,projectId:null,focusSite:null,editSite:null,filter:"all",accounts:null,resetReqs:[],pwReset:null,acctErr:null,rsSite:""});
     const who = user ? parseEmail(user.email) : null, code = who ? who.code : null;
     if(user && !code){ toastEl("這個帳號不是據點帳號，已登出"); S.auth.signOut(); return; }
     S.user=user||null; S.me=code; S.alias=who?who.alias:""; S.canEdit=(code===ADMIN_CODE);
@@ -2365,7 +2442,7 @@ function subscribe(){
   const timer=setTimeout(()=>{ if(!(gotP&&gotR)){ S.loadErr="資料讀取逾時，請檢查網路後重新整理。若是第一次設定，請確認 Firestore 資料庫已建立且規則已發布。"; render(); } },15000);
   const done=()=>{ if(gotP&&gotR){ clearTimeout(timer); S.loaded=true; S.loadErr=null; } render(); };
   const fail=(what)=>e=>{ clearTimeout(timer); S.loadErr=`無法讀取${what}（${esc(e.code||e.message)}）。${e.code==="permission-denied"?"請到 Firebase 主控台 → Firestore Database → 規則，貼上附的 firestore.rules 並發布。":""}`; render(); };
-  S.unsub.push(S.db.collection("projects").onSnapshot(snap=>{ const docs=snap.docs.map(x=>({id:x.id,...x.data()})); S.shareCfg=docs.find(x=>x.id===SHARE_CFG_ID)||null; S.projects=docs.filter(x=>x.id!==SHARE_CFG_ID && x.kind!=="config"); gotP=true; done(); }, fail("專案資料")));
+  S.unsub.push(S.db.collection("projects").onSnapshot(snap=>{ const docs=snap.docs.map(x=>({id:x.id,...x.data()})); S.stationContacts=docs.find(x=>x.id===STATION_CFG_ID)?.contacts||null; S.shareCfg=docs.find(x=>x.id===SHARE_CFG_ID)||null; S.projects=docs.filter(x=>x.id!==STATION_CFG_ID && x.id!==SHARE_CFG_ID && x.kind!=="config"); gotP=true; done(); }, fail("專案資料")));
   S.unsub.push(S.db.collection("replies").onSnapshot(snap=>{ S.replies={}; snap.docs.forEach(x=>{S.replies[x.id]=x.data();}); gotR=true; done(); }, fail("回覆資料")));
   S.unsub.push(()=>clearTimeout(timer));
   if(S.canEdit){
