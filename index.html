@@ -201,7 +201,7 @@ const FIREBASE_CONFIG = {
 const ACCOUNT_DOMAIN = FIREBASE_CONFIG.authDomain;   // 帳號網域（不必改）
 const ADMIN_CODE = "ADMIN";
 
-/* 據點第一次登入的密碼。登入後系統會要求先改成自己的密碼（至少 6 個字）才能使用。
+/* 據點第一次登入的密碼，可沿用或自行修改。
    Firebase 規定密碼至少 6 個字，所以不足 6 個字的密碼（例如 1234）送給 Firebase 前會自動在後面補上 PW_PAD，
    同仁輸入時不用管這段；6 個字以上的密碼原樣送出，以前建立的帳號與已改好的密碼都照常可用。
    ★ PW_PAD 設定後請勿再改，否則還在用 1234 的據點會登入不了。 */
@@ -697,8 +697,7 @@ function render(){
   if(S.loadErr){ app.innerHTML=`<div class="card"><div class="title">目前無法連線到資料</div><div class="meta" style="margin-top:4px">${S.loadErr}</div>${S.user?`<div class="row" style="margin-top:10px"><button type="button" class="btn sm" id="errOut">登出</button></div>`:""}</div>`; document.getElementById("errOut")?.addEventListener("click",logout); return; }
   if(!S.authReady){ app.innerHTML=`<div class="empty">載入中…</div>`; return; }
   if(!S.user) return renderLogin();
-  if(needFirstPw()) return renderPassword(true);
-  if(S.view==="password") return renderPassword(false);
+  if(S.view==="password") return renderPassword();
   if(S.view==="account") return renderAccount();
   if(S.view==="pick") return S.canEdit ? renderPick(false) : renderAccount();
   if(S.canEdit && !S.site && S.view!=="admin" && S.view!=="dash" && S.view!=="stats"){ renderPick(true); return; }
@@ -740,7 +739,7 @@ function renderLogin(){
     <div class="field"><label for="loginPass">密碼</label><input type="password" id="loginPass" placeholder="據點密碼" autocomplete="current-password"></div>
     <button type="button" class="btn primary" id="loginGo">登入</button>
     <button type="button" class="btn" id="loginForgot">忘記密碼</button>
-    <div class="meta">第一次登入請用管理者通知的初始密碼，登入後會請您改成自己的密碼。</div></div>`;
+    <div class="meta">第一次登入請用管理者通知的初始密碼，登入後可繼續沿用，也可自行修改。</div></div>`;
   const sel=document.getElementById("loginSite"), inp=document.getElementById("loginPass"), btn=document.getElementById("loginGo"), noteEl=document.getElementById("loginNote");
   /* 這台裝置替選到的據點送過忘記密碼申請：顯示處理狀況 */
   const note=async()=>{
@@ -749,7 +748,7 @@ function renderLogin(){
     noteEl.hidden=false; noteEl.textContent=`已於 ${fmtDate(f.at)} 送出重設密碼申請，確認處理狀況中…`;
     await fetchAccount(code);
     if(sel.value!==code || !noteEl.isConnected) return;
-    if(aliasOf(code)!==String(f.alias||"")) noteEl.innerHTML=`管理者已重設 <b>${esc(siteByCode[code].name)}</b> 的密碼。請用初始密碼 <b>${esc(INIT_PW)}</b> 登入，登入後系統會請您設定新的密碼。`;
+    if(aliasOf(code)!==String(f.alias||"")) noteEl.innerHTML=`管理者已重設 <b>${esc(siteByCode[code].name)}</b> 的密碼。請用初始密碼 <b>${esc(INIT_PW)}</b> 登入，可繼續沿用初始密碼，也可點右上角據點名稱自行修改。`;
     else { noteEl.innerHTML=`已於 ${fmtDate(f.at)} 送出重設密碼申請，等待管理者處理中。處理好後請用初始密碼 ${esc(INIT_PW)} 登入。<div class="row" style="margin-top:8px"><button type="button" class="btn sm" id="loginRecheck">重新檢查</button></div>`;
       document.getElementById("loginRecheck").addEventListener("click",note); }
   };
@@ -774,13 +773,13 @@ function renderLogin(){
 }
 /* ---------- 忘記密碼（據點端） ----------
    據點在登入畫面送出申請 → 寫入 resetRequests/據點代碼（未登入也能寫，只有管理者能讀）→
-   管理者在「管理」頁確認身分後按「重設為 1234」→ 據點用 1234 登入，系統要求立刻設定新密碼。
+   管理者在「管理」頁確認身分後按「重設為 1234」→ 據點用 1234 登入，可沿用初始密碼。
    帳號沒有綁電子郵件，沒辦法寄驗證信讓據點自己重設，所以由管理者確認申請人。 */
 function renderForgot(){
   const pre=S.forgotSite||"";
   const opts = SECTIONS.map(sec=>`<optgroup label="${esc(sec.label)}">${sec.list.map(s=>`<option value="${s.code}" ${s.code===pre?"selected":""}>${esc(siteLabel(s))}</option>`).join("")}</optgroup>`).join("");
   app.innerHTML=`<div class="card form"><div class="title">忘記密碼</div>
-    <div class="meta">送出申請後，管理者確認是本據點同仁，就會把密碼重設為初始密碼 <b>${esc(INIT_PW)}</b>。之後用 ${esc(INIT_PW)} 登入，系統會請您設定新的密碼；本據點之前的回覆都會保留。</div>
+    <div class="meta">送出申請後，管理者確認是本據點同仁，就會把密碼重設為初始密碼 <b>${esc(INIT_PW)}</b>。之後用 ${esc(INIT_PW)} 登入，可繼續沿用初始密碼，也可點右上角據點名稱自行修改；本據點之前的回覆都會保留。</div>
     <div class="field"><label for="fgSite">據點</label><select id="fgSite"><option value="" ${pre?"":"selected"} disabled>請選擇據點</option>${opts}</select></div>
     <div class="field"><label for="fgName">申請人姓名</label><input type="text" id="fgName" maxlength="30" autocomplete="name"></div>
     <div class="field"><label for="fgTel">聯絡電話或分機（管理者確認身分用）</label><input type="text" id="fgTel" maxlength="40" inputmode="tel" autocomplete="tel"></div>
@@ -823,7 +822,7 @@ function renderAccount(){
       ? (s?`目前代 <b>${esc(siteLabel(s))}</b> 檢視與回覆。管理者可代任何據點回覆。`:"尚未選擇代理的據點。")
       : "您目前以此據點登入，只能新增或修改本據點的回覆。若要回覆其他據點，請登出後用該據點的帳號登入。"}</div>
     <div class="row">${S.canEdit?`<button type="button" class="btn" id="accPick">切換代理據點</button>`:""}<button type="button" class="btn" id="accPw">修改密碼</button><button type="button" class="btn danger" id="accOut">登出</button><button type="button" class="btn" id="accBack">返回</button></div>
-    ${!S.canEdit&&!pwChanged()?`<div class="meta">本據點目前仍使用初始密碼，請按「修改密碼」換成自己的密碼。</div>`:""}
+    ${!S.canEdit&&usingInitialPw()?`<div class="meta">本據點目前仍使用初始密碼，可繼續沿用，或按「修改密碼」自行變更。</div>`:""}
   </div>`;
   document.getElementById("accPw").addEventListener("click",()=>{ S.view="password"; render(); });
   document.getElementById("accPick")?.addEventListener("click",()=>{ S.view="pick"; render(); });
@@ -832,13 +831,10 @@ function renderAccount(){
 }
 
 /* ---------- 修改密碼 ----------
-   是否換過密碼記在 Firebase 帳號本身的 displayName（PW_MARK），不必動 Firestore 規則；
-   管理者按「重設為 1234」（換成新帳號）、或用「把舊的隨機密碼改成 1234」重設後，標記會消失，該據點下次登入必須先改密碼。
-   用初始密碼登入的據點一律必須先改密碼，改好之前不能使用其他功能（沒有「先沿用」的選項）。 */
+   密碼變更標記只用於帳號頁提示，不影響登入。 */
 const PW_MARK="pw-set", PW_MIN=6;
-const pwChanged = () => !!S.user && S.user.displayName===PW_MARK;
-const pwDoneKey = () => "pwDone_"+(S.me||"")+(S.alias?"."+S.alias:"");   // 只在「密碼已改好、但標記寫入失敗」時記在這台裝置，避免一直被要求改密碼
-function needFirstPw(){ return !!S.user && !S.canEdit && (S.lastPw===INIT_PW || (!pwChanged() && LS.get(pwDoneKey())!=="1")); }
+const usingInitialPw = () => S.lastPw ? S.lastPw===INIT_PW : S.user?.displayName!==PW_MARK && LS.get(pwDoneKey())!=="1";
+const pwDoneKey = () => "pwDone_"+(S.me||"")+(S.alias?"."+S.alias:"");   // 只在「密碼已改好、但標記寫入失敗」時記在這台裝置
 function pwMsg(e){
   const c=e?.code||"";
   if(/invalid-credential|wrong-password|invalid-login/.test(c)) return "目前的密碼不正確";
@@ -848,17 +844,15 @@ function pwMsg(e){
   if(/network/.test(c)) return "網路連線有問題，請檢查後再試";
   return "修改失敗（"+c+"）";
 }
-function renderPassword(first){
+function renderPassword(){
   const s=siteByCode[S.site], askOld=!S.lastPw;
   app.innerHTML=`<div class="card form">
-    <div class="title">${first?"請先設定本據點的新密碼":"修改密碼"}</div>
-    <div class="meta">${first
-      ? `<b>${esc(S.canEdit?"管理者":siteLabel(s))}</b> 目前使用的是初始密碼。請改成本據點自己的密碼，<b>改好後才能使用系統</b>，之後登入都用新密碼。`
-      : `修改 <b>${esc(S.canEdit?"管理者":siteLabel(s))}</b> 的登入密碼。修改後，其他已登入此帳號的裝置需要用新密碼重新登入。`}</div>
+    <div class="title">修改密碼</div>
+    <div class="meta">修改 <b>${esc(S.canEdit?"管理者":siteLabel(s))}</b> 的登入密碼。修改後，其他已登入此帳號的裝置需要用新密碼重新登入。</div>
     ${askOld?`<div class="field"><label for="pwOld">目前的密碼</label><input type="password" id="pwOld" autocomplete="current-password"></div>`:""}
     <div class="field"><label for="pwNew">新密碼（至少 ${PW_MIN} 個字）</label><input type="password" id="pwNew" autocomplete="new-password"></div>
     <div class="field"><label for="pwNew2">再輸入一次新密碼</label><input type="password" id="pwNew2" autocomplete="new-password"></div>
-    <div class="row"><button type="button" class="btn primary grow" id="pwSave">儲存新密碼</button><button type="button" class="btn" id="pwLater">${first?"登出":"取消"}</button></div>
+    <div class="row"><button type="button" class="btn primary grow" id="pwSave">儲存新密碼</button><button type="button" class="btn" id="pwLater">取消</button></div>
     <div class="meta">請記好新密碼並告知據點內需要登入的同仁；管理者查不到各據點自訂的密碼；忘記時請在登入畫面按「忘記密碼」申請重設。</div>
   </div>`;
   const $=id=>document.getElementById(id), btn=$("pwSave");
@@ -883,7 +877,7 @@ function renderPassword(first){
   };
   btn.addEventListener("click",go);
   $("pwNew2").addEventListener("keydown",e=>{ if(e.key==="Enter") go(); });
-  $("pwLater").addEventListener("click",()=>{ if(first) logout(); else leave(); });
+  $("pwLater").addEventListener("click",leave);
   (askOld?$("pwOld"):$("pwNew")).focus();
 }
 
@@ -2110,7 +2104,7 @@ async function rmRun(all){
 }
 
 /* ---------- 據點帳號 ----------
-   所有據點第一次登入的密碼都是 INIT_PW（1234），登入後必須先改成自己的密碼才能使用。
+   所有據點第一次登入的密碼都是 INIT_PW（1234），可沿用或自行修改。
    這裡的三個功能都用「第二個 Firebase 連線」操作據點帳號，管理者本身不會被登出：
    ・建立尚未建立的據點帳號：密碼設為 1234，已有帳號的不動
    ・把舊的隨機密碼改成 1234：讀 11/10 建帳號時下載的 CSV，用舊密碼登入後改成 1234；已自行改過密碼的據點不動
@@ -2180,7 +2174,7 @@ async function resetToInit(file){
       try{
         const {user}=await a2.signInWithEmailAndPassword(emailOf(s.code),realPw(old));
         await user.updatePassword(realPw(INIT_PW));
-        try{ await user.updateProfile({displayName:null}); }catch(e){}   // 清掉「已改過密碼」標記，下次登入會被要求改密碼
+        try{ await user.updateProfile({displayName:null}); }catch(e){}   // 清掉「已改過密碼」標記
         return {st:"reset"};
       }catch(e){ if(!badPw(e)) throw e; }
     }
@@ -2193,7 +2187,7 @@ async function resetToInit(file){
 function acctInner(){
   const A=S.acct;
   const head=`<div class="section-h">據點帳號</div>
-    <div class="meta" style="margin-top:4px">每個據點一個帳號（共 ${SITES.length} 個），登入後只能新增、修改自己據點的回覆。所有據點<b>第一次登入的密碼都是 ${esc(INIT_PW)}</b>，登入後系統會要求先改成自己的密碼（至少 ${PW_MIN} 個字）才能使用；之後也可點右上角據點名稱 →「修改密碼」。</div>`;
+    <div class="meta" style="margin-top:4px">每個據點一個帳號（共 ${SITES.length} 個），登入後只能新增、修改自己據點的回覆。所有據點<b>第一次登入的密碼都是 ${esc(INIT_PW)}</b>，可繼續沿用，或點右上角據點名稱 →「修改密碼」自行設定新密碼（至少 ${PW_MIN} 個字）。</div>`;
   if(A&&A.running) return head+`<div class="notice" style="margin-top:10px" id="acctProg">${ACCT_MODES[A.mode]}中 ${A.done}/${SITES.length}…請勿關閉此頁</div>`;
   if(!A) return head+`
     <div class="row" style="margin-top:10px"><button type="button" class="btn sm" id="acctGo">建立尚未建立的據點帳號</button><button type="button" class="btn sm" id="acctCheck">檢查哪些據點還沒改密碼</button></div>
@@ -2281,7 +2275,7 @@ function resetPanelHTML(){
   if(R.phase==="confirm") return `<div class="notice" style="margin-top:10px">確定要把 ${nm} 的密碼重設為初始密碼 ${esc(INIT_PW)}？<span class="overdue">原本的密碼會立刻失效</span>，已登入該據點的裝置會被登出；該據點之前的回覆不受影響。
     <div class="row" style="margin-top:8px"><button type="button" class="btn sm danger" data-rs="yes">確定重設</button><button type="button" class="btn sm" data-rs="no">取消</button></div></div>`;
   if(R.phase==="busy") return `<div class="notice" style="margin-top:10px">正在重設 ${nm} 的密碼…請勿關閉此頁</div>`;
-  if(R.phase==="done") return `<div class="notice" style="margin-top:10px">已重設 ${nm} 的密碼（${fmtDate(R.at)}）。請通知該據點：用初始密碼 <b>${esc(INIT_PW)}</b> 登入，登入後系統會要求設定新的密碼。
+  if(R.phase==="done") return `<div class="notice" style="margin-top:10px">已重設 ${nm} 的密碼（${fmtDate(R.at)}）。請通知該據點：用初始密碼 <b>${esc(INIT_PW)}</b> 登入，可繼續沿用初始密碼，也可點右上角據點名稱自行修改。
     <div class="row" style="margin-top:8px"><button type="button" class="btn sm" data-rs="copy">複製通知文字</button><button type="button" class="btn sm" data-rs="close">關閉</button></div></div>`;
   return `<div class="notice" style="margin-top:10px"><span class="overdue">${esc(R.msg||"重設失敗")}</span><div class="row" style="margin-top:8px"><button type="button" class="btn sm" data-rs="close">關閉</button></div></div>`;
 }
@@ -2291,7 +2285,7 @@ function bindResetPanel(root){
     const k=b.dataset.rs, R=S.pwReset; if(!R) return;
     if(k==="yes"){ b.disabled=true; resetSitePw(); }
     else if(k==="copy"){
-      const s=siteByCode[R.code], txt=`【外據點聯絡系統】${s.name}${s.group==="服務站"?"站":""}的登入密碼已重設。請用初始密碼 ${INIT_PW} 登入，登入後請立即設定新的密碼。\n${location.origin+location.pathname}`;
+      const s=siteByCode[R.code], txt=`【外據點聯絡系統】${s.name}${s.group==="服務站"?"站":""}的登入密碼已重設。請用初始密碼 ${INIT_PW} 登入，可繼續沿用初始密碼，也可點右上角據點名稱自行修改。\n${location.origin+location.pathname}`;
       try{ await navigator.clipboard.writeText(txt); toastEl("已複製通知文字"); }catch(e){ toastEl("無法複製，請手動通知該據點"); }
     }
     else { S.pwReset=null; renderResetUI(); }
@@ -2432,7 +2426,7 @@ render();
     S.site = !code ? null : S.canEdit ? (LS.get("adminSite")||null) : code;
     if(S.view==="account"||S.view==="pick"||S.view==="password") S.view="home";
     if(!user) S.lastPw=null;
-    else { const before=needFirstPw(); user.reload().then(()=>{ if(S.auth.currentUser===user && needFirstPw()!==before) render(); }).catch(()=>{}); }
+    else { const before=usingInitialPw(); user.reload().then(()=>{ if(S.auth.currentUser===user && S.view==="account" && usingInitialPw()!==before) render(); }).catch(()=>{}); }
     S.authReady=true;
     if(user) subscribe(); else render();
   });
